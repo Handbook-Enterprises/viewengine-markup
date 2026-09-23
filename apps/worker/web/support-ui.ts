@@ -18,6 +18,9 @@ import { agentWorkLanded, noteSupportSignal, readSupportRecord, shouldOfferSuppo
 import { type SupportTrigger, showSupportDialog, type UnpromptedTrigger } from './ui-state';
 import { isReadonly, isStillFrame } from './viewer-state';
 
+/** Self-hosted internal deployment (markup.viewengine.dev): never offer the upstream donation card. */
+const OFFER_SUPPORT = false;
+
 /** Quiet time after the last thing an agent settles, so the card follows a batch instead of interrupting it. */
 const AGENT_QUIET_MS = 4000;
 /** Quiet time after the last note, so the card lands between notes rather than on one. */
@@ -37,6 +40,7 @@ export function openSupportCard(trigger: SupportTrigger): void {
  * as you like: the record decides, and an answer moves it past each ask.
  */
 export function maybeOfferSupport(trigger: UnpromptedTrigger = 'auto'): void {
+  if (!OFFER_SUPPORT) return;
   // The landing page's demo is a playground, and a modal in its hero the worst place to ask.
   if (isStillFrame.value) return;
   // The answer is only written on dismissal, so a second call while the card is

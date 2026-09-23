@@ -3,13 +3,13 @@ import { geist } from '@ext/lib/geist';
 import { operations } from '@ext/lib/ops';
 import { peerCount } from '@ext/lib/presence';
 import { connected, createdAt, expiresAt, isOwned } from '@ext/lib/realtime';
-import { HOW_IT_WORKS_URL, npxMcpCommand } from '@ext/lib/share';
+import { npxMcpCommand } from '@ext/lib/share';
 import { copyText } from '@ext/lib/toasts';
 import { useCopyToClipboard } from '@ext/lib/useCopy';
 import { mcpAddCommand as claudeMcpCommand, displayHost, isStoredUpload, mcpEndpoint } from '@marklayer/brand/links';
 import type { DrawOp } from '@marklayer/types/ops';
 import { cn } from '@marklayer/ui/cn';
-import { ArrowUpRight, BookOpen, Bot, Check, Columns2, Copy, Heart, X } from 'lucide-preact';
+import { ArrowUpRight, Bot, Check, Columns2, Copy, X } from 'lucide-preact';
 import type { ComponentChildren } from 'preact';
 import { deletionDeadline } from '../shared/accounts';
 import { capture } from './analytics';
@@ -18,7 +18,6 @@ import { DockedPanel, INFO_PANEL_WIDTH, PANEL_SIDEBAR, PANEL_TRANSITION } from '
 import { IntegrationsSection } from './IntegrationsSection';
 import { annotationId, pageUrl } from './projects';
 import { PresenceDot } from './shared';
-import { openSupportCard } from './support-ui';
 import { timeAgo } from './timeAgo';
 import { infoPanelOpen, showInfoPanel } from './ui-state';
 import { isReadonly } from './viewer-state';
@@ -310,22 +309,6 @@ function InfoPanelBody() {
             <span class="flex-1">Compare with another version</span>
             <ArrowUpRight size={14} strokeWidth={1.5} class="shrink-0" aria-hidden="true" />
           </a>
-        )}
-        <a href={HOW_IT_WORKS_URL} target="_blank" rel="noopener" class={panelLinkRow}>
-          <BookOpen size={14} strokeWidth={1.5} class="shrink-0" aria-hidden="true" />
-          <span class="flex-1">How MarkLayer works</span>
-          <ArrowUpRight size={14} strokeWidth={1.5} class="shrink-0" aria-hidden="true" />
-        </a>
-        {/* Authors only, because the card itself is: `SupportDialog` renders
-            inside the authoring chrome, so a guest clicking this would set the
-            signal and watch nothing happen. No trailing glyph either — in this
-            panel the chevron means "expands" and the arrow means "leaves", and
-            this does neither. */}
-        {!readonly && (
-          <button type="button" onClick={() => openSupportCard('panel')} class={cn(panelLinkRow, 'w-full text-left')}>
-            <Heart size={14} strokeWidth={1.5} class="shrink-0" aria-hidden="true" />
-            <span class="flex-1">Support MarkLayer</span>
-          </button>
         )}
       </div>
     </>

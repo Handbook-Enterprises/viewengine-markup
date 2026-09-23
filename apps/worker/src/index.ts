@@ -28,6 +28,9 @@ const app = new Hono<Env>();
 // HTTP→HTTPS redirect belongs at the zone level ("Always Use HTTPS"), not here.
 // 2-year max-age with includeSubDomains + preload meets the hstspreload.org
 // submission threshold.
+// Self-hosted deployment (markup.viewengine.dev) stays out of search indexes.
+// Asset-served pages get the same header from apps/site/public/_headers.
+const ROBOTS = 'noindex, nofollow';
 app.use('*', async (c, next) => {
   await next();
   // Skip 101 WebSocket upgrades — their headers are locked. Header objects from
@@ -35,9 +38,11 @@ app.use('*', async (c, next) => {
   if (c.res.status !== 101) {
     try {
       c.res.headers.set('Strict-Transport-Security', HSTS);
+      c.res.headers.set('X-Robots-Tag', ROBOTS);
     } catch {
       const headers = new Headers(c.res.headers);
       headers.set('Strict-Transport-Security', HSTS);
+      headers.set('X-Robots-Tag', ROBOTS);
       c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers });
     }
   }
