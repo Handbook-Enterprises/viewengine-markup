@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { parseRoomRef } from '@marklayer/brand/links';
 import { safeNext } from './auth/next';
+import { isSharedClientId } from './oauth';
 
 describe('safeNext', () => {
   test('returns to the OAuth screen the sign-in started from', () => {
@@ -24,5 +25,17 @@ describe('parseRoomRef', () => {
   test('rejects a link with no board in it', () => {
     expect(parseRoomRef('https://markup.viewengine.dev/app')).toBeNull();
     expect(parseRoomRef('  ')).toBeNull();
+  });
+});
+
+describe('isSharedClientId', () => {
+  test('a Client ID Metadata Document URL is shared by every installation', () => {
+    expect(isSharedClientId('https://ve-brain.viewengine.ai/oauth/markup/client.json')).toBe(true);
+  });
+
+  test('a registered client id or a bare origin is not', () => {
+    expect(isSharedClientId('abc123')).toBe(false);
+    expect(isSharedClientId('https://example.com/')).toBe(false);
+    expect(isSharedClientId('http://localhost:5173/client.json')).toBe(false);
   });
 });

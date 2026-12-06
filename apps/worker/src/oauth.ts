@@ -129,6 +129,24 @@ export async function handleAuthorize({
     metadata: { clientName: client.clientName },
     scope: oauthRequest.scope,
     props,
+    // By default a new grant revokes the user's earlier grants for the same
+    // client. A Client ID Metadata Document client_id (an https URL with a
+    // path) is shared by every installation of that client, so revoking would
+    // sign the user out of all its other connections: connecting a second
+    // ViewEngine Brain workspace logged the first one out. Keep those grants;
+    // they end when they expire or the client revokes them. Newer releases of
+    // workers-oauth-provider default to this for such clients.
+    revokeExistingGrants: !isSharedClientId(oauthRequest.clientId),
   });
   return Response.redirect(redirectTo, 302);
+}
+
+/** True for a Client ID Metadata Document client_id: an https URL with a path. */
+export function isSharedClientId(clientId: string): boolean {
+  try {
+    const url = new URL(clientId);
+    return url.protocol === 'https:' && url.pathname !== '/' && url.pathname !== '';
+  } catch {
+    return false;
+  }
 }
