@@ -34,7 +34,10 @@ jobs:
       # Upstream now commits bun.lock; freeze against it like upstream's ci.yml does.
       - run: bun install --frozen-lockfile
       - run: bun run lint
-      - run: bun run check
+      # Everything but apps/site: `astro check` cannot load the root TypeScript 7
+      # (no programmatic API yet), which keeps upstream's own CI red. The site is
+      # still built and verified by `bun run build` below.
+      - run: bunx turbo run check --filter='!@marklayer/site'
       - run: bun run test
       - run: bun run build
 

@@ -149,7 +149,7 @@
     },
     "packages/agent-tools": {
       "name": "@marklayer/agent-tools",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "dependencies": {
         "@marklayer/brand": "workspace:*",
         "@marklayer/types": "workspace:*",
