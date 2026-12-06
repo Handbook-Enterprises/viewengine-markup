@@ -10,6 +10,7 @@ import { describedSchema, loadRoom, mcpSession, type PageSettings } from './mcp'
 import { captureServer } from './posthog';
 import { createPreviewRoom } from './preview';
 import { annotationStore } from './store';
+import { publicToolName, publicToolText } from './tool-names';
 
 /**
  * The account-wide MCP endpoint, `/mcp`.
@@ -82,7 +83,7 @@ function buildAccountServer({
   const user = { id: props.userId, email: props.email };
 
   server.registerTool(
-    'marklayer_list_boards',
+    'markup_list_boards',
     {
       description:
         'List the boards saved to your account, newest first, with each share link. Pass a link or id as `room` to the other tools.',
@@ -95,7 +96,7 @@ function buildAccountServer({
   );
 
   server.registerTool(
-    'marklayer_create_board',
+    'markup_create_board',
     {
       description:
         'Open a new board on a public web page, saved to your account. Returns the share link to send to reviewers and to pass as `room`.',
@@ -122,9 +123,9 @@ function buildAccountServer({
     // Makes a room rather than working one, so it takes no `room`.
     const needsRoom = tool.name !== 'marklayer_share_preview';
     server.registerTool(
-      tool.name,
+      publicToolName(tool.name),
       {
-        description: tool.description,
+        description: publicToolText(tool.description),
         inputSchema: describedSchema(needsRoom ? withRoom(tool.inputSchema) : tool.inputSchema),
         annotations: tool.annotations,
       },

@@ -195,12 +195,15 @@ function AgentSection({ id }: { id: string }) {
         <p class="text-meta text-(--ds-gray-900) leading-snug m-0">
           Your agent reads this page and resolves these annotations live. Run once in your project:
         </p>
-        <CommandField label="Claude Code command" value={claudeMcpCommand({ roomId: id, origin: location.origin })} />
+        <CommandField
+          label="Claude Code command"
+          value={claudeMcpCommand({ roomId: id, origin: location.origin, name: 'markup' })}
+        />
         <PanelSection label="Cursor, Codex, Windsurf…">
           <div class="flex flex-col gap-1.5">
             <CommandField label="MCP server URL" value={mcpEndpoint({ roomId: id, origin: location.origin })} />
             <p class="text-meta text-(--ds-gray-900) leading-snug m-0">
-              Add as an HTTP MCP server named "marklayer". Nothing to install: the link is the server.
+              Add as an HTTP MCP server named "markup". Nothing to install: the link is the server.
             </p>
           </div>
         </PanelSection>

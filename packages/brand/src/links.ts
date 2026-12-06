@@ -148,8 +148,16 @@ export function projectPagePath({
 export const mcpEndpoint = ({ origin = ORIGIN, roomId }: { origin?: string; roomId: string }): string =>
   `${origin}${sharePath(roomId)}/mcp`;
 
-export const mcpAddCommand = ({ origin = ORIGIN, roomId }: { origin?: string; roomId: string }): string =>
-  `claude mcp add --transport http marklayer ${mcpEndpoint({ origin, roomId })}`;
+/** `name` is what the agent calls the server; a self-hosted deployment (ViewEngine Markup) names its own. */
+export const mcpAddCommand = ({
+  origin = ORIGIN,
+  roomId,
+  name = 'marklayer',
+}: {
+  origin?: string;
+  roomId: string;
+  name?: string;
+}): string => `claude mcp add --transport http ${name} ${mcpEndpoint({ origin, roomId })}`;
 
 /** The width a page is locked to when nothing recorded one. */
 export const DEFAULT_WIDTH = 1280;

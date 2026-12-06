@@ -147,7 +147,10 @@ describe('the HTTP transport', () => {
     const text = await (await post({ stub, body: toolsList })).text();
     // `timeoutSeconds` is a schema property: the tool's arguments survive the trip through the SDK.
     expect(text).toContain('timeoutSeconds');
-    expect(text).not.toContain('"marklayer_connect_room"');
+    expect(text).not.toContain('_connect_room"');
+    // ViewEngine publishes the shared tools as markup_* (src/tool-names.ts).
+    expect(text).toContain('"markup_watch_annotations"');
+    expect(text).not.toContain('"marklayer_');
   });
 
   test('P4 P99 a watch resumes from the snapshot, and each pass from the last answer', async () => {
@@ -156,7 +159,7 @@ describe('the HTTP transport', () => {
     const text = await toolText(
       await post({
         stub,
-        body: call('marklayer_watch_annotations', { timeoutSeconds: 1, batchMs: 10 }),
+        body: call('markup_watch_annotations', { timeoutSeconds: 1, batchMs: 10 }),
       }),
     );
     expect(text).toContain('"kind": "handoff"');
@@ -174,7 +177,7 @@ describe('the HTTP transport', () => {
     const text = await toolText(
       await post({
         stub,
-        body: call('marklayer_watch_annotations', { timeoutSeconds: 1, batchMs: 10 }),
+        body: call('markup_watch_annotations', { timeoutSeconds: 1, batchMs: 10 }),
       }),
     );
     expect(text).toContain('"count": 2');
@@ -191,7 +194,7 @@ describe('the HTTP transport', () => {
       ts: 1,
     };
     const { stub, removed, pushed } = fakeRoom({ ops: [comment, step] });
-    const res = await post({ stub, body: call('marklayer_set_next_steps', { steps: [{ text: 'New' }] }) });
+    const res = await post({ stub, body: call('markup_set_next_steps', { steps: [{ text: 'New' }] }) });
     await res.text();
     expect(removed).toEqual([['s1']]);
     expect(pushed.map((op) => op.tool)).toEqual(['step']);

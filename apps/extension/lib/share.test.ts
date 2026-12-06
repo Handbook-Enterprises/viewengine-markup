@@ -97,6 +97,12 @@ describe('MCP connect commands', () => {
       'npx -y marklayer-mcp --room r --api-base http://localhost:8787',
     );
   });
+
+  test('a self-hosted deployment names its own server', () => {
+    expect(mcpAddCommand({ roomId: 'r', origin: 'https://markup.viewengine.dev', name: 'markup' })).toBe(
+      'claude mcp add --transport http markup https://markup.viewengine.dev/s/r/mcp',
+    );
+  });
 });
 
 describe('room identity', () => {

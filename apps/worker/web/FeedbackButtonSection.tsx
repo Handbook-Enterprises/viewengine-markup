@@ -1,6 +1,5 @@
 import { secondaryBtn } from '@ext/lib/buttons';
 import { useCopyToClipboard } from '@ext/lib/useCopy';
-import { ORIGIN } from '@marklayer/brand';
 import { shareUrl } from '@marklayer/brand/links';
 import { cn } from '@marklayer/ui/cn';
 import { Code } from 'lucide-preact';
@@ -8,6 +7,14 @@ import { useState } from 'preact/hooks';
 import { ActionRow } from './ActionRow';
 import { capture } from './analytics';
 import { feedbackButtonHtml, feedbackButtonMarkdown, feedbackWidgetScript } from './feedbackButton';
+
+/**
+ * This deployment's public origin. Not @marklayer/brand's ORIGIN: that is
+ * marklayer.app, where a ViewEngine board does not exist, so a pasted button
+ * would open a dead link and the widget would load upstream's code.
+ */
+const ORIGIN = 'https://markup.viewengine.dev';
+const ORIGIN_HOST = new URL(ORIGIN).host;
 
 /**
  * The address the pasted button points at: always the production origin, since the
@@ -72,8 +79,8 @@ export function FeedbackButtonSection({ kind, id }: { kind: 'project' | 'page'; 
         <CopyFormat label="Copy script" value={feedbackWidgetScript({ origin: ORIGIN, kind, id })} format="script" />
       </div>
       <p class="text-meta leading-body text-(--ds-gray-900)">
-        The script opens comment mode on your live page. With a CSP, allow https://marklayer.app in script-src, and
-        https://marklayer.app and wss://marklayer.app in connect-src.
+        The script opens comment mode on your live page. With a CSP, allow {ORIGIN} in script-src, and {ORIGIN} and
+        wss://{ORIGIN_HOST} in connect-src.
       </p>
     </div>
   );

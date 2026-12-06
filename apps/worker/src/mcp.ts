@@ -23,6 +23,7 @@ import { captureServer } from './posthog';
 import { createPreviewRoom } from './preview';
 import { fetchPage, type RelaySettings } from './proxy';
 import type { AgentAs, RoomStub } from './room-stub';
+import { publicToolName, publicToolText } from './tool-names';
 
 /** An uploaded page is read from storage; anything else goes through the proxy. */
 export type PageSettings = RelaySettings & Pick<Env['Bindings'], 'FILE_BUCKET'>;
@@ -126,14 +127,19 @@ function buildServer({
   onToolCall: (call: { tool: string; ok: boolean; duration_ms: number }) => void;
 }): McpServer {
   const server = new McpServer(
-    { name: 'marklayer', version: MCP_SERVER_VERSION },
+    { name: 'viewengine-markup', version: MCP_SERVER_VERSION },
     // Built per request after the room loads, so the read-only line reflects the link as it is now.
-    { instructions: instructionsFor({ transport: 'http', readOnly: readOnlyReason(room) }) },
+    { instructions: publicToolText(instructionsFor({ transport: 'http', readOnly: readOnlyReason(room) })) },
   );
   for (const tool of toolsFor('http')) {
+    // Published as markup_*; the handler still calls the shared contract by its marklayer_* name.
     server.registerTool(
-      tool.name,
-      { description: tool.description, inputSchema: describedSchema(tool.inputSchema), annotations: tool.annotations },
+      publicToolName(tool.name),
+      {
+        description: publicToolText(tool.description),
+        inputSchema: describedSchema(tool.inputSchema),
+        annotations: tool.annotations,
+      },
       async (args: unknown): Promise<ToolContent> => {
         const started = Date.now();
         let answered: ToolContent | null = null;

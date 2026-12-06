@@ -664,7 +664,7 @@ describe('remote MCP endpoint against a live room', () => {
       room,
       db,
       agent: AGENT,
-      name: 'marklayer_watch_annotations',
+      name: 'markup_watch_annotations',
       args: { timeoutSeconds: 1 },
     });
     const frame = (await res.text()).split('\n').find((line) => line.startsWith('data: {'));
@@ -698,7 +698,7 @@ describe('remote MCP endpoint against a live room', () => {
   });
 
   async function list({ room, db }: { room: Room; db: D1Database }) {
-    const res = await callTool({ room, db, agent: AGENT, name: 'marklayer_list_annotations', args: {} });
+    const res = await callTool({ room, db, agent: AGENT, name: 'markup_list_annotations', args: {} });
     return res.text();
   }
 
@@ -728,7 +728,7 @@ describe('remote MCP endpoint against a live room', () => {
   test("the agent's own write between two calls is not new work", async () => {
     const { db, room } = liveRoom({ ops: [comment] });
     const args = { text: 'mine', x: 1, y: 2 };
-    await (await callTool({ room, db, agent: AGENT, name: 'marklayer_create_annotation', args })).text();
+    await (await callTool({ room, db, agent: AGENT, name: 'markup_create_annotation', args })).text();
     expect((await room.snapshot()).ops).toHaveLength(2);
     expect(await watchEvents({ room, db })).toEqual([]);
   });
@@ -753,7 +753,7 @@ describe('remote MCP endpoint against a live room', () => {
 
   test('W45 an overlong ?agent= is clamped before anyone in the room sees it', async () => {
     const { db, human, room } = liveRoom();
-    const res = await callTool({ room, db, agent: 'a'.repeat(200), name: 'marklayer_room_info', args: {} });
+    const res = await callTool({ room, db, agent: 'a'.repeat(200), name: 'markup_room_info', args: {} });
     await res.text();
     const names = human.sent.flatMap((msg) => {
       const join = peerJoin.safeParse(msg);
