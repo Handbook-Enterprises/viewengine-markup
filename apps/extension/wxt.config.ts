@@ -9,8 +9,7 @@ export default defineConfig({
   manifest: {
     name: 'MarkLayer — Webpage Annotator & Visual Feedback Tool',
     description:
-      'Free annotation tool for Chrome. Draw, comment, and mark up any webpage, then share a link instantly. No account required.',
-    version: '0.9.0',
+      'Free open-source webpage annotator. Mark up any page, share a link, no account needed. Hand feedback to AI agents via MCP.',
     action: {},
     permissions: ['activeTab', 'scripting', 'contextMenus'],
   },

@@ -11,6 +11,13 @@ const byOrder = <T extends { data: { order: number } }>(entries: T[]): T[] =>
 export const getComparisons = async () => byOrder(await getCollection('compare'));
 type Comparison = Awaited<ReturnType<typeof getComparisons>>[number];
 export const getAlternatives = async () => byOrder(await getCollection('alternatives'));
+type Alternative = Awaited<ReturnType<typeof getAlternatives>>[number];
+
+/** The headings /vs/[slug] and /alternatives/[slug] set; the sidebar and search read the same function. */
+export const compareH1 = ({ data }: Comparison): string =>
+  data.h1 ?? `${data.competitor} vs MarkLayer: a free ${data.competitor} alternative`;
+export const alternativesH1 = ({ data }: Alternative): string => data.h1 ?? `Free ${data.target} alternatives`;
+
 export const getUseCases = async () => byOrder(await getCollection('useCases'));
 export const getGuides = async () => byOrder(await getCollection('guides'));
 
@@ -67,14 +74,17 @@ export function relatedLinks<S extends { id: string }, O extends { id: string }>
   others = [],
   siblingLink,
   crossLink,
+  extra = [],
 }: {
   entry: S;
   siblings: S[];
   others?: O[];
   siblingLink: (sibling: S) => SiteLink;
   crossLink?: (twin: O) => SiteLink;
+  /** Fixed links every page of the route carries, placed after the twin and ahead of the siblings. */
+  extra?: SiteLink[];
 }): SiteLink[] {
   const rest = siblings.filter((s) => s.id !== entry.id).map(siblingLink);
   const twin = others.find((o) => o.id === entry.id);
-  return twin && crossLink ? [crossLink(twin), ...rest] : rest;
+  return [...(twin && crossLink ? [crossLink(twin)] : []), ...extra, ...rest];
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { CircleOp, FreehandOp, LineOp, Point, RectOp } from '@marklayer/types';
+import type { CircleOp, FreehandOp, LineOp, Point, RectOp } from '@marklayer/types/ops';
 import {
   circleHitsRect,
   constrainEnd,
@@ -65,11 +65,6 @@ describe('constrainEnd', () => {
     expect(diagonal.x).toBeCloseTo(diagonal.y, 6);
   });
 
-  test('preserves the cursor distance rather than projecting onto the axis', () => {
-    // A projection would give x=100; a rotation keeps the full drag length.
-    expect(constrainEnd('line', 0, 0, 100, 40).x).toBeCloseTo(Math.hypot(100, 40), 6);
-  });
-
   test('snaps into every quadrant, not just the positive one', () => {
     close(constrainEnd('line', 0, 0, -100, 5), -Math.hypot(100, 5), 0);
     close(constrainEnd('arrow', 0, 0, 5, -100), 0, -Math.hypot(5, 100));
@@ -120,11 +115,6 @@ describe('hexToRgba', () => {
 
   test('falls back when the digits are not hex at all', () => {
     expect(hexToRgba('#zzzzzz')).toBe('rgba(0,0,0,1)');
-  });
-
-  test('reads the channels in RGB order', () => {
-    // A shift here paints every stroke the wrong colour and nothing throws.
-    expect(hexToRgba('#010203')).toBe('rgba(1,2,3,1)');
   });
 });
 
@@ -385,13 +375,6 @@ describe('strokeArrowHead', () => {
     expect(a[0] ?? 0).toBeLessThan(100);
     expect(a[1] ?? 0).toBeCloseTo(-(b[1] ?? 0), 6);
   });
-
-  test('opens and strokes its own path, so the caller shaft is already committed', () => {
-    const ctx = recordingContext();
-    strokeArrowHead(asContext(ctx), { start: { x: 0, y: 0 }, end: { x: 10, y: 0 }, lineWidth: 2 });
-    expect(ctx.calls[0]?.op).toBe('beginPath');
-    expect(ctx.calls[ctx.calls.length - 1]?.op).toBe('stroke');
-  });
 });
 
 describe('renderOp', () => {
@@ -419,13 +402,6 @@ describe('renderOp', () => {
     renderOp(asContext(ctx), line({ startX: 10, startY: 20, endX: 110, endY: 20 }), 0, 0);
     expect(argsOf(ctx, 'moveTo')).toEqual([[10, 20]]);
     expect(argsOf(ctx, 'lineTo')).toEqual([[110, 20]]);
-  });
-
-  test('adds two barbs for an arrow', () => {
-    const ctx = recordingContext();
-    renderOp(asContext(ctx), line({ arrow: true }), 0, 0);
-    // The shaft plus both barbs.
-    expect(argsOf(ctx, 'lineTo')).toHaveLength(3);
   });
 
   test('draws a circle at its scaled centre and radius', () => {

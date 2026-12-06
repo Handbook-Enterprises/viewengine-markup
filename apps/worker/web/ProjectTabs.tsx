@@ -1,29 +1,24 @@
 import { Tabs } from '@base-ui/react/tabs';
 import { glass } from '@ext/lib/glass';
-import { operations, toast } from '@ext/lib/state';
-import { cn } from '@marklayer/types';
+import { toast } from '@ext/lib/toasts';
+import { displayHost } from '@marklayer/brand/links';
+import { cn } from '@marklayer/ui/cn';
 import { Plus, Trash2, X } from 'lucide-preact';
 import { useState } from 'preact/hooks';
+import { capture } from './analytics';
 import {
+  addProjectPage,
   annotationId,
-  createAnnotationFor,
   currentPageIdx,
-  isReadonly,
   pageUrl,
   projectId,
   projectLoading,
   projectPages,
-  saveProject,
-} from './signals';
-
-function hostnameOf(url: string | null, fallback: string): string {
-  if (!url) return fallback;
-  try {
-    return new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    return fallback;
-  }
-}
+  removeProjectPage,
+  switchPage,
+  withScheme,
+} from './projects';
+import { isReadonly } from './viewer-state';
 
 function pathOf(url: string | null): string {
   if (!url) return '';
@@ -36,6 +31,9 @@ function pathOf(url: string | null): string {
 }
 
 export function ProjectTabs() {
+  // Subscribe, so the tabs re-render when the active page changes.
+  annotationId.value;
+  pageUrl.value;
   const [adding, setAdding] = useState(false);
   const [newUrl, setNewUrl] = useState('');
   const pid = projectId.value;
@@ -48,14 +46,8 @@ export function ProjectTabs() {
 
   const switchTo = (i: number) => {
     if (i === idx) return;
-    // Snapshot current page's ops back into the cached list before switching
-    const updated = pages.map((p, j) => (j === idx ? { ...p, ops: [...operations.value] } : p));
-    projectPages.value = updated;
-    currentPageIdx.value = i;
-    const url = new URL(location.href);
-    if (i === 0) url.searchParams.delete('page');
-    else url.searchParams.set('page', String(i));
-    history.replaceState(null, '', url);
+    switchPage(i);
+    capture('project_tab_switched', { pages: pages.length });
   };
 
   const deletePage = async (i: number, e: Event) => {
@@ -66,65 +58,25 @@ export function ProjectTabs() {
     }
     const page = pages[i];
     if (!page) return;
-    const label = page.url ? hostnameOf(page.url, `Page ${i + 1}`) : `Page ${i + 1}`;
+    const label = (page.url && displayHost(page.url)) || `Page ${i + 1}`;
     if (!window.confirm(`Remove "${label}" from this project? Annotations on that page will be lost.`)) return;
-    projectLoading.value = true;
-    // Snapshot live ops back into the active page's cache before mutating the list
-    const snapshot = pages.map((p, j) => (j === idx ? { ...p, ops: [...operations.value] } : p));
-    const next = snapshot.filter((_, j) => j !== i);
-    projectPages.value = next;
-    // Pick a sensible new index: stay on the same page, or shift left if we removed the active one
-    const nextIdx = i < idx ? idx - 1 : i === idx ? Math.min(idx, next.length - 1) : idx;
-    if (nextIdx !== currentPageIdx.value) {
-      currentPageIdx.value = nextIdx;
-      const navUrl = new URL(location.href);
-      if (nextIdx === 0) navUrl.searchParams.delete('page');
-      else navUrl.searchParams.set('page', String(nextIdx));
-      history.replaceState(null, '', navUrl);
-    }
-    const ok = await saveProject(
-      pid,
-      next.map((p) => p.id),
-    );
-    projectLoading.value = false;
-    if (!ok) {
+    if (!(await removeProjectPage(i))) {
       toast('Failed to remove page', { type: 'error' });
       return;
     }
+    capture('project_page_removed', { pages: projectPages.value.length });
     toast('Page removed', { type: 'success' });
   };
 
   const submitAdd = async (e: Event) => {
     e.preventDefault();
-    let url = newUrl.trim();
-    if (!url) return;
-    if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-    projectLoading.value = true;
-    const newPageId = await createAnnotationFor(url);
-    if (!newPageId) {
-      projectLoading.value = false;
-      return;
-    }
-    // Persist current page's ops snapshot before switching
-    const snapshot = pages.map((p, j) => (j === idx ? { ...p, ops: [...operations.value] } : p));
-    const next: typeof pages = [...snapshot, { id: newPageId, url, width: window.innerWidth, ops: [] }];
-    projectPages.value = next;
-    const ok = await saveProject(
-      pid,
-      next.map((p) => p.id),
-    );
-    if (!ok) {
-      projectLoading.value = false;
-      return;
-    }
-    // Switch to the newly added tab
-    currentPageIdx.value = next.length - 1;
-    const navUrl = new URL(location.href);
-    navUrl.searchParams.set('page', String(next.length - 1));
-    history.replaceState(null, '', navUrl);
+    const typed = newUrl.trim();
+    if (!typed) return;
+    const added = await addProjectPage(withScheme(typed));
+    if (!added) return;
+    if (added === 'added') capture('project_page_added', { pages: projectPages.value.length });
     setNewUrl('');
     setAdding(false);
-    projectLoading.value = false;
   };
 
   return (
@@ -141,7 +93,7 @@ export function ProjectTabs() {
       <Tabs.List className="flex items-center gap-1">
         {pages.map((p, i) => {
           const active = i === idx;
-          const host = hostnameOf(p.url, `Page ${i + 1}`);
+          const host = (p.url && displayHost(p.url)) || `Page ${i + 1}`;
           const path = pathOf(p.url);
           const canDelete = !readonly && pages.length > 1;
           return (
@@ -242,11 +194,6 @@ export function ProjectTabs() {
           </button>
         </form>
       )}
-      {/* Reference annotationId/pageUrl so this component re-renders when the active page changes */}
-      <span class="hidden">
-        {annotationId.value}
-        {pageUrl.value}
-      </span>
     </Tabs.Root>
   );
 }

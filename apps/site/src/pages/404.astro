@@ -3,7 +3,7 @@ import BaseHead from '../components/BaseHead.astro';
 import LinkGrid from '../components/LinkGrid.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import SiteHeader from '../components/SiteHeader.astro';
-import { ORIGIN } from '../lib/site';
+import { ORIGIN } from '@marklayer/brand';
 
 // This workspace deliberately has no `index.astro`: `/` is the app's entry
 // point and is served by the Worker (SPA shell + `?url=` handoff to the
@@ -30,8 +30,8 @@ const sections = [
     />
   </head>
   <body>
+    <SiteHeader path="/404" />
     <div class="ml-shell">
-      <SiteHeader />
       <h1>That page doesn't exist.</h1>
       <p class="ml-lede">The link may be out of date. Everything on the site is one of these:</p>
       <LinkGrid links={sections} />

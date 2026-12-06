@@ -1,38 +1,46 @@
+import { Menu } from '@base-ui/react/menu';
 import { Toggle } from '@base-ui/react/toggle';
 import { Toolbar as BaseToolbar } from '@base-ui/react/toolbar';
-import { cn } from '@marklayer/types';
+import { cn } from '@marklayer/ui/cn';
 import { signal, useSignalEffect } from '@preact/signals';
 import type { ComponentChildren, RefObject } from 'preact';
 import { useCallback, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { track } from '../lib/analytics';
 import { GLYPH, geist } from '../lib/geist';
 import { glass } from '../lib/glass';
-import { Icon } from '../lib/icons';
+import { host } from '../lib/host-config';
+import { ensureScrollTickListener, scrollTick } from '../lib/host-mutations';
+import { Icon, type IconName } from '../lib/icons';
+import { inspectorStack } from '../lib/inspector-stack';
+import { HISTORY_KEYS } from '../lib/keymap';
 import { prefersReducedMotion } from '../lib/media';
+import { clearAll, copyOpenAnnotations, openAnnotationTotal, operations, redo, undo } from '../lib/ops';
 import { capturePointer, pointerSampler } from '../lib/pointer';
+import { portalContainer } from '../lib/portal';
+import { color, colorName, toggleToolbarMinimized, toolbarMinimized } from '../lib/prefs';
+import { connectionStatus } from '../lib/presence';
 import {
   activeTool,
-  clearAll,
-  color,
-  colorName,
-  connectionStatus,
-  ensureScrollTickListener,
-  inspectorStack,
+  groupFaces,
   isDrawingActive,
-  moveTool,
-  operations,
-  redo,
-  SHORTCUTS,
-  scrollTick,
+  moveSlot,
   selectTool,
-  showSettings,
-  showShareDialog,
-  toggleToolbarMinimized,
-  toolbarMinimized,
-  undo,
-  visibleTools,
-} from '../lib/state';
+  slotTool,
+  visibleSlots,
+} from '../lib/tool-state';
+import {
+  isTool,
+  isToolGroup,
+  SHORTCUTS,
+  slotOf,
+  TOOL_DEFS,
+  TOOL_GROUPS,
+  type ToolGroup,
+  type ToolSlot,
+  toolLabel,
+} from '../lib/tools';
 import type { Tool } from '../lib/types';
+import { requestShare, showSettings } from '../lib/ui-state';
 import { SettingsPanel } from './SettingsPanel';
 import { ToolFan, useToolFan } from './ToolFan';
 import { Tooltip } from './Tooltip';
@@ -54,7 +62,7 @@ function Ctl({
   anchor,
   action,
 }: {
-  icon?: string;
+  icon?: IconName;
   /** A glyph other than an icon — the colour swatch is the only one so far. */
   children?: ComponentChildren;
   tip: string;
@@ -69,7 +77,7 @@ function Ctl({
   anchor?: string;
   /**
    * What this control is, for the toolbar usage count. Omitted where the action
-   * reports itself from `lib/state` — undo, redo, clear and the settings panel
+   * reports itself from `lib/ops` — undo, redo, clear and the settings panel
    * all have keyboard and off-toolbar paths that a button here cannot see.
    */
   action?: string;
@@ -97,25 +105,26 @@ function Ctl({
  * truth for which tool is selected.
  */
 function ToolToggle({
-  tool,
+  slot,
   tip,
   shortcut,
   reorderIndex,
   onReorderPointerDown,
   onSelect,
-  draggingTool,
+  draggingSlot,
 }: {
-  tool: Tool;
+  slot: ToolSlot;
   tip: string;
   shortcut?: string;
   reorderIndex: number;
-  onReorderPointerDown: (e: PointerEvent, tool: string, index: number) => void;
+  onReorderPointerDown: (e: PointerEvent, slot: ToolSlot, index: number) => void;
   onSelect: (tool: Tool) => void;
-  /** The tool being dragged, if any — both "am I moving" and "is a drag on" come from it. */
-  draggingTool: string | null;
+  /** The slot being dragged, if any — both "am I moving" and "is a drag on" come from it. */
+  draggingSlot: ToolSlot | null;
 }) {
-  const dragging = draggingTool === tool;
-  const on = activeTool.value === tool;
+  const tool = slotTool(slot);
+  const dragging = draggingSlot === slot;
+  const on = slotOf(activeTool.value) === slot;
   return (
     <Toggle
       pressed={on}
@@ -125,25 +134,114 @@ function ToolToggle({
         if (pressed) onSelect(tool);
       }}
       aria-label={tip}
-      data-tool={tool}
-      data-dragging={dragging ? '' : undefined}
-      onPointerDown={(e: PointerEvent) => onReorderPointerDown(e, tool, reorderIndex)}
+      onPointerDown={(e: PointerEvent) => onReorderPointerDown(e, slot, reorderIndex)}
       className={cn(
         geist.ctl,
         // Same two recipes every other control in the bar uses, so a token change
         // lands on the whole row rather than half of it.
         on ? geist.ctlOn : geist.ctlIdle,
-        // Picked up: it keeps its size and lifts on the shell's own shadow, so
-        // nothing about the row's rhythm changes while it travels — and the press
-        // fill stays off, because the drag owns the pointer.
-        dragging && 'active:bg-transparent z-10 cursor-grabbing [box-shadow:var(--ds-shadow-menu)]',
+        // The drag owns the pointer, so the press fill stays off while it travels.
+        dragging && 'active:bg-transparent cursor-grabbing',
       )}
     >
       <Icon name={tool} {...GLYPH} />
       {/* Disabled, not unmounted: tearing every tooltip out of the tree at the
           moment a reorder starts costs a hitch on the first frame of the drag. */}
-      <Tooltip text={tip} shortcut={shortcut} disabled={draggingTool !== null} />
+      <Tooltip text={tip} shortcut={shortcut} disabled={draggingSlot !== null} />
     </Toggle>
+  );
+}
+
+/**
+ * One reorderable position on the bar. It carries the slot's identity for the
+ * drag and FLIP passes, so whatever sits beside the toggle — a group's chevron,
+ * a count badge — travels with it. Picked up, it lifts on the shell's own
+ * shadow at its own size, so the row's rhythm holds while it moves.
+ */
+function SlotFrame({
+  slot,
+  index,
+  dragging,
+  children,
+}: {
+  slot: ToolSlot;
+  /** Position on the bar, exposed as `--tb-i` for the landing page's staggered entrance. */
+  index: number;
+  dragging: boolean;
+  children: ComponentChildren;
+}) {
+  return (
+    <span
+      data-tool={slot}
+      style={{ '--tb-i': index }}
+      data-dragging={dragging ? '' : undefined}
+      class={cn(
+        'relative inline-flex items-center rounded-lg',
+        dragging && 'z-10 bg-(--ds-background-100) [box-shadow:var(--ds-shadow-menu)]',
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+const GROUP_LABELS: Record<ToolGroup, string> = { draw: 'Drawing tools', shapes: 'Shape tools' };
+
+/** The chevron beside a group's toggle, listing every member. */
+function GroupMenu({ group }: { group: ToolGroup }) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        ref={triggerRef}
+        aria-label={GROUP_LABELS[group]}
+        className={cn(
+          geist.ctl,
+          geist.ctlIdle,
+          'w-4 data-popup-open:bg-(--ds-gray-alpha-100) data-popup-open:text-(--ds-gray-1000)',
+        )}
+      >
+        <Icon name="chevDown" size={12} strokeWidth={1.5} />
+      </Menu.Trigger>
+      <Menu.Portal container={portalContainer.value ?? undefined}>
+        {/* Anchored to the slot, so the list lines up under the tool rather than the chevron. */}
+        <Menu.Positioner
+          anchor={() => triggerRef.current?.parentElement ?? null}
+          side="top"
+          align="start"
+          sideOffset={10}
+          collisionPadding={8}
+          className="z-2147483647 outline-none"
+        >
+          <Menu.Popup className={cn(glass.menuPopup, geist.surface, glass.font, 'min-w-44 p-1 text-(--ds-gray-1000)')}>
+            <Menu.RadioGroup value={groupFaces.value[group]} className="flex flex-col gap-px">
+              {TOOL_GROUPS[group].map((t) => (
+                <Menu.RadioItem
+                  key={t}
+                  value={t}
+                  closeOnClick
+                  onClick={() => selectTool({ tool: t, via: 'toolbar' })}
+                  className={cn(
+                    'flex items-center gap-2 w-full h-8 pl-1.5 pr-2.5 rounded-lg text-ui',
+                    glass.menuItem,
+                    glass.menuItemHighlight,
+                  )}
+                >
+                  <span class="inline-flex w-3.5 shrink-0 justify-center">
+                    <Menu.RadioItemIndicator className="inline-flex">
+                      <Icon name="check" size={13} strokeWidth={1.5} />
+                    </Menu.RadioItemIndicator>
+                  </span>
+                  <Icon name={t} {...GLYPH} />
+                  <span class="flex-1 pr-6">{lbl(t)}</span>
+                  {SHORTCUTS[t] && <span class="text-meta text-(--ds-gray-900)">{SHORTCUTS[t]}</span>}
+                </Menu.RadioItem>
+              ))}
+            </Menu.RadioGroup>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }
 
@@ -307,28 +405,15 @@ function DragGrip({ drag }: { drag: DragApi }) {
   );
 }
 
-const TOOL_LABELS: Partial<Record<Tool, string>> = {
-  navigate: 'Move',
-  multiInspect: 'Multi-select',
-};
-const lbl = (t: Tool) => TOOL_LABELS[t] ?? t.charAt(0).toUpperCase() + t.slice(1);
+const lbl = toolLabel;
 
-// Undo/redo/clear report themselves from `lib/state` so the keyboard path is
+// Undo/redo/clear report themselves from `lib/ops` so the keyboard path is
 // counted too — a wrapper here would have counted only the button.
-const HISTORY_ACTIONS = [
-  { id: 'undo', icon: 'undo', tip: 'Undo', shortcut: '⌘Z', fn: undo },
-  { id: 'redo', icon: 'redo', tip: 'Redo', shortcut: '⌘⇧Z', fn: redo },
+const HISTORY_ACTIONS: { id: string; icon: IconName; tip: string; shortcut?: string; fn: () => void }[] = [
+  { id: 'undo', icon: 'undo', tip: 'Undo', shortcut: HISTORY_KEYS.undo.label, fn: undo },
+  { id: 'redo', icon: 'redo', tip: 'Redo', shortcut: HISTORY_KEYS.redo.label, fn: redo },
   { id: 'clear', icon: 'clear', tip: 'Clear all', fn: clearAll },
 ];
-
-const SHARE_ACTION = {
-  id: 'share',
-  icon: 'share',
-  tip: 'Share',
-  fn: () => {
-    showShareDialog.value = true;
-  },
-};
 
 function ConnectionDot() {
   const status = connectionStatus.value;
@@ -408,11 +493,10 @@ function ColorChip() {
 }
 
 /**
- * Collapsed, the bar used to be a dead end: the one thing it could do was stop
- * being collapsed, so minimising to see the page cost you every tool. Pressing
- * the button and dragging now fans the first few tools out around it and
- * commits the one you release on, and the button previews that tool the whole
- * way — so the bar stays out of the way and still works.
+ * Collapsed, the bar's only action is to expand, so minimising to see the page
+ * costs you every tool. Pressing the button and dragging fans the first few
+ * tools out around it and commits the one you release on, and the button previews
+ * that tool the whole way — so the bar stays out of the way and still works.
  */
 function MinimizedToolbar({ onExpand, drag }: { onExpand: () => void; drag: DragApi }) {
   const fan = useToolFan({
@@ -429,9 +513,9 @@ function MinimizedToolbar({ onExpand, drag }: { onExpand: () => void; drag: Drag
         on
         onClick={onExpand}
         onPointerDown={fan.onPointerDown}
-        // Two verbs, because the grip beside it also answers to a drag. The
-        // gesture is invisible otherwise, and this is the only place to say so.
-        tip="Expand · drag to pick a tool"
+        // Two verbs: the hold gesture is invisible otherwise, and this is the
+        // only place to say so.
+        tip="Expand · hold to pick a tool"
         // The tooltip sits exactly where the fan opens, so the hint gets out of
         // the way the moment the gesture it was describing actually starts.
         tipDisabled={fan.open}
@@ -482,8 +566,6 @@ function useFlipReorder(deps: unknown[]) {
         const visual = visualPrev.get(tool);
         const cur = btn.getBoundingClientRect();
         if (!prev || !visual || !cur) continue;
-        // Use the visual mid-animation position if it differs from the last
-        // committed layout (i.e., a previous FLIP was still in flight).
         const fromLeft = Math.abs(visual.left - prev.left) > 0.5 ? visual.left : prev.left;
         const fromTop = Math.abs(visual.top - prev.top) > 0.5 ? visual.top : prev.top;
         const dx = fromLeft - cur.left;
@@ -495,7 +577,6 @@ function useFlipReorder(deps: unknown[]) {
         });
       }
     }
-    // Record final layout rects (post-cancel) as the reference for next render.
     const next = new Map<string, DOMRect>();
     for (const btn of buttons) {
       const tool = btn.dataset.tool;
@@ -508,11 +589,11 @@ function useFlipReorder(deps: unknown[]) {
 }
 
 function useToolReorder(containerRef: RefObject<HTMLDivElement | null>) {
-  const [draggingTool, setDraggingTool] = useState<string | null>(null);
+  const [draggingSlot, setDraggingSlot] = useState<ToolSlot | null>(null);
   const suppressClickRef = useRef(false);
 
   const onPointerDown = useCallback(
-    (e: PointerEvent, tool: string, fromIndex: number) => {
+    (e: PointerEvent, slot: ToolSlot, fromIndex: number) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.stopPropagation();
       const pointerId = e.pointerId;
@@ -521,19 +602,16 @@ function useToolReorder(containerRef: RefObject<HTMLDivElement | null>) {
       let activated = false;
       let to = fromIndex;
 
-      // Cursor-follow state, captured at activation.
       let draggedBtn: HTMLElement | null = null;
-      let itemStep = 0;
-      let firstSlotCentre = 0;
-      let slotCount = 0;
-      let activationCx = 0;
-      let activationCy = 0;
+      /** Where the dragged slot's left edge lands at each index, the rest closing up around it. */
+      let lefts: number[] = [];
+      let originLeft = 0;
       let lastDx = 0;
       let lastDy = 0;
 
-      const activate = (cx: number, cy: number) => {
+      const activate = () => {
         activated = true;
-        setDraggingTool(tool);
+        setDraggingSlot(slot);
         // Snapshot the slot geometry once. The slots themselves never move
         // during a reorder — only which button sits in each does — so a single
         // measurement is enough for the whole drag. Re-measuring per move used
@@ -543,15 +621,22 @@ function useToolReorder(containerRef: RefObject<HTMLDivElement | null>) {
         const container = containerRef.current;
         if (container) {
           const all = Array.from(container.querySelectorAll<HTMLElement>('[data-tool]'));
-          slotCount = all.length;
-          const r0 = all[0]?.getBoundingClientRect();
-          const r1 = all[1]?.getBoundingClientRect();
-          firstSlotCentre = r0 ? r0.left + r0.width / 2 : 0;
-          // Slot pitch — distance between consecutive buttons. Used both to
-          // pick the drop index and to cancel out the CSS-slot displacement
-          // caused by optimistic reorders, so the dragged button stays glued
-          // to the cursor.
-          itemStep = r0 && r1 ? r1.left - r0.left : (r0?.width ?? 0);
+          const rects = all.map((el) => el.getBoundingClientRect());
+          const own = rects[fromIndex];
+          // Slots differ in width — a group carries its chevron — so each landing
+          // spot is laid out from the measured widths rather than one fixed pitch.
+          if (own) {
+            const [r0, r1] = rects;
+            const gap = r0 && r1 ? r1.left - r0.right : 0;
+            let x = r0?.left ?? own.left;
+            lefts = [];
+            for (const r of rects.filter((_, k) => k !== fromIndex)) {
+              lefts.push(x);
+              x += r.width + gap;
+            }
+            lefts.push(x);
+            originLeft = own.left;
+          }
           draggedBtn = all[fromIndex] ?? null;
           if (draggedBtn) {
             draggedBtn.style.willChange = 'translate';
@@ -560,31 +645,32 @@ function useToolReorder(containerRef: RefObject<HTMLDivElement | null>) {
             capturePointer({ target: draggedBtn, pointerId });
           }
         }
-        activationCx = cx;
-        activationCy = cy;
       };
 
       const sampler = pointerSampler({
         event: e,
         onFrame: (px, py) => {
-          // Nearest slot to the cursor, straight from the snapshotted pitch — no
-          // DOM reads, so the move handler never invalidates layout.
-          const next =
-            itemStep > 0 ? Math.min(Math.max(Math.round((px - firstSlotCentre) / itemStep), 0), slotCount - 1) : to;
-          if (next !== to) {
-            // Optimistically reorder so the user sees a live preview; FLIP
-            // smooths each cross for the OTHER buttons (the dragged button is
-            // excluded via [data-dragging] and its position is set manually).
-            moveTool(to, next);
+          // From the snapshotted layout: no DOM reads, so moves never invalidate layout.
+          const held = originLeft + (px - startX);
+          let next = to;
+          let nearest = Number.POSITIVE_INFINITY;
+          for (const [k, left] of lefts.entries()) {
+            if (Math.abs(left - held) < nearest) {
+              nearest = Math.abs(left - held);
+              next = k;
+            }
+          }
+          const target = visibleSlots.value[next];
+          if (next !== to && target) {
+            // FLIP animates the other buttons; the dragged one is excluded via [data-dragging].
+            moveSlot({ slot, to: target });
             to = next;
           }
-          // Cursor-follow: translate the dragged button so the cursor stays at
-          // the same point on it. Compensate for slot drift caused by optimistic
-          // reorders — when `to` moves by 1, the button's CSS slot shifts by
-          // itemStep, so we subtract that to keep visual position smooth.
+          // Cursor-follow: offset the slot from wherever the reorder has put its
+          // CSS position, so the cursor stays on the same point of it.
           if (draggedBtn) {
-            lastDx = (fromIndex - to) * itemStep + (px - activationCx);
-            lastDy = py - activationCy;
+            lastDx = held - (lefts[to] ?? originLeft);
+            lastDy = py - startY;
             draggedBtn.style.translate = `${lastDx}px ${lastDy}px`;
           }
         },
@@ -594,7 +680,7 @@ function useToolReorder(containerRef: RefObject<HTMLDivElement | null>) {
         if (ev.pointerId !== pointerId) return;
         if (!activated) {
           if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
-          activate(ev.clientX, ev.clientY);
+          activate();
           dragShieldActive.value = true;
         }
         sampler.sample(ev);
@@ -609,10 +695,8 @@ function useToolReorder(containerRef: RefObject<HTMLDivElement | null>) {
         sampler.flush();
         if (!activated) return;
         dragShieldActive.value = false;
-        // Spring-back: animate translate from cursor offset to 0 with a slight
-        // overshoot. We clear inline `translate` first so once the WAAPI ends
-        // (no fill) the element settles to CSS default (0) — no jump back to
-        // lastDx as inline reasserts.
+        // Inline `translate` is cleared first so that once the animation ends (no fill)
+        // the slot settles at the CSS default instead of jumping back to lastDx.
         if (draggedBtn) {
           const btn = draggedBtn;
           btn.style.translate = '';
@@ -626,7 +710,7 @@ function useToolReorder(containerRef: RefObject<HTMLDivElement | null>) {
             btn.style.willChange = '';
           });
         }
-        setDraggingTool(null);
+        setDraggingSlot(null);
         // The click that follows pointerup may fire on a different element
         // than where pointerdown landed (because the dragged button moved).
         // Set a flag now and clear after the click has had a chance to
@@ -654,12 +738,13 @@ function useToolReorder(containerRef: RefObject<HTMLDivElement | null>) {
     return true;
   };
 
-  return { draggingTool, onPointerDown, consumeClickSuppression };
+  return { draggingSlot, onPointerDown, consumeClickSuppression };
 }
 
 function ExpandedToolbar({ onMinimize, drag }: { onMinimize: () => void; drag: DragApi }) {
-  const tools = visibleTools.value;
-  const toolsRef = useFlipReorder([tools]);
+  const slots = visibleSlots.value;
+  // The faces are read here so the FLIP pass re-runs when a group swaps its icon.
+  const toolsRef = useFlipReorder([slots, groupFaces.value]);
   const reorder = useToolReorder(toolsRef);
 
   // `data-ml-tb` hooks the landing page's staggered entrance
@@ -667,37 +752,32 @@ function ExpandedToolbar({ onMinimize, drag }: { onMinimize: () => void; drag: D
   // the animation is scoped to `.lp-toolbar-in`, so the Viewer and the
   // extension are unaffected.
   return (
-    <BaseToolbar.Root data-ml-tb="row" className="flex items-center gap-1">
+    <BaseToolbar.Root data-ml-tb="row" className="flex items-center gap-1" style={{ '--tb-n': slots.length }}>
       {/* Each `Toggle` is controlled from `activeTool` directly rather than wrapped
           in a `ToggleGroup`: the signal is already the single source of the pressed
           state, and the group's composite machinery — a childList MutationObserver
           that re-sorts every button with `compareDocumentPosition` on each render —
           re-ran on every slot crossing of a reorder, on top of the FLIP pass. */}
       <div ref={toolsRef} data-ml-tb="tools" class="flex gap-1 items-center">
-        {tools.map((t, i) => {
-          const showStackBadge = t === 'inspect' && inspectorStack.value.length > 0;
-          const isDragging = reorder.draggingTool === t;
-          const toggle = (
-            <ToolToggle
-              key={t}
-              tool={t}
-              tip={lbl(t)}
-              shortcut={SHORTCUTS[t]}
-              reorderIndex={i}
-              onReorderPointerDown={reorder.onPointerDown}
-              // The click that lands a reorder must not also switch tools.
-              onSelect={(next) => {
-                if (!reorder.consumeClickSuppression()) selectTool({ tool: next, via: 'toolbar' });
-              }}
-              draggingTool={reorder.draggingTool}
-            />
-          );
-          if (!showStackBadge) return toggle;
+        {slots.map((t, i) => {
+          const face = slotTool(t);
           return (
-            <span key={t} class={cn('relative inline-flex', isDragging && 'z-10')}>
-              {toggle}
-              <CountBadge value={inspectorStack.value.length} />
-            </span>
+            <SlotFrame key={t} slot={t} index={i} dragging={reorder.draggingSlot === t}>
+              <ToolToggle
+                slot={t}
+                tip={lbl(face)}
+                shortcut={SHORTCUTS[face]}
+                reorderIndex={i}
+                onReorderPointerDown={reorder.onPointerDown}
+                // The click that lands a reorder must not also switch tools.
+                onSelect={(next) => {
+                  if (!reorder.consumeClickSuppression()) selectTool({ tool: next, via: 'toolbar' });
+                }}
+                draggingSlot={reorder.draggingSlot}
+              />
+              {isToolGroup(t) && <GroupMenu group={t} />}
+              {isTool(t) && TOOL_DEFS[t].badge && <CountBadge value={inspectorStack.value.length} />}
+            </SlotFrame>
           );
         })}
       </div>
@@ -715,7 +795,15 @@ function ExpandedToolbar({ onMinimize, drag }: { onMinimize: () => void; drag: D
       {(operations.value.length > 0 || inspectorStack.value.length > 0) && (
         <>
           <BaseToolbar.Separator className={geist.sep} />
-          <Ctl icon={SHARE_ACTION.icon} onClick={SHARE_ACTION.fn} tip={SHARE_ACTION.tip} action="share" />
+          {openAnnotationTotal.value > 0 && (
+            <Ctl
+              icon="copy"
+              onClick={() => copyOpenAnnotations({ ops: operations.value, url: location.href })}
+              tip="Copy all open for AI"
+              action="copy_all_for_ai"
+            />
+          )}
+          {host.capabilities.share && <Ctl icon="share" onClick={() => requestShare()} tip="Share" action="share" />}
         </>
       )}
 
@@ -809,7 +897,6 @@ export function Toolbar() {
 
   useSignalEffect(() => {
     const active = isDrawingActive.value;
-    // Cancel previous fade so animations don't accumulate on the element
     fadeAnimRef.current?.cancel();
     const reduce = prefersReducedMotion();
     fadeAnimRef.current =
@@ -823,6 +910,7 @@ export function Toolbar() {
     <>
       <div
         ref={tbRef}
+        data-ml-toolbar
         class={cn(
           'fixed bottom-5 left-1/2 -translate-x-1/2 z-2147483646 select-none',
           geist.surface,

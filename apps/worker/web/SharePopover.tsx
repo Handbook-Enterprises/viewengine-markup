@@ -1,26 +1,31 @@
 import { Popover } from '@base-ui/react/popover';
+import { ModalSheet } from '@ext/components/BottomSheet';
 import { Tooltip } from '@ext/components/Tooltip';
-import { quietLinkBtn, submitBtn } from '@ext/lib/buttons';
+import { submitBtn } from '@ext/lib/buttons';
 import { geist } from '@ext/lib/geist';
 import { glass } from '@ext/lib/glass';
 import { portalContainer } from '@ext/lib/portal';
-import { shareUrl } from '@ext/lib/share';
-import { toast } from '@ext/lib/state';
+import { toast } from '@ext/lib/toasts';
 import { useCopyToClipboard } from '@ext/lib/useCopy';
-import { cn, type OwnedLink } from '@marklayer/types';
-import { ArrowUpRight, Share2, Upload } from 'lucide-preact';
+import { cn } from '@marklayer/ui/cn';
+import { ArrowUpRight, Link2, Mail, Share2, Upload } from 'lucide-preact';
 import type { ComponentChildren } from 'preact';
 import { useRef, useState } from 'preact/hooks';
+import type { OwnedLink } from '../shared/accounts';
+import { ActionRow } from './ActionRow';
 import { capture } from './analytics';
 import { LinkSettings } from './dashboard/LinkSettings';
 import { inviteToLink, links, linksLoading, loadSession, sessionLoading, user } from './dashboard/session';
+import { FeedbackButtonSection } from './FeedbackButtonSection';
+import { annotationId, projectId } from './projects';
+import { roomLink, shareRoom } from './share-room';
 import { CopyControl, Spinner } from './shared';
-import { annotationId, projectId, sharing } from './signals';
-import { useViewerFrame } from './viewerFrame';
+import { sharing } from './ui-state';
 
 /** One padded block. Sections are divided full-bleed, so the padding lives here, not on the shell. */
 function Block({ children }: { children: ComponentChildren }) {
-  return <div class="flex flex-col gap-2.5 px-3.5 py-3">{children}</div>;
+  // 16px on a phone, the drawer's gutter, so every row starts on the header's line.
+  return <div class="flex flex-col gap-2.5 px-3.5 py-3 max-md:px-4">{children}</div>;
 }
 
 /**
@@ -33,7 +38,7 @@ function LinkField({ url, busy, onCopy }: { url: string; busy: boolean; onCopy: 
   // same in both places a person meets it.
   const { copied, flash } = useCopyToClipboard({ resetMs: 1600 });
   return (
-    <div class={cn(geist.field, 'flex items-center gap-1 pl-2.5 pr-1')}>
+    <div class={cn(geist.field, 'flex items-center gap-1 pl-2.5 pr-1 max-md:h-11')}>
       {/* Mono because a URL is data — the one place in this card it is earned. */}
       <span class="text-meta min-w-0 flex-1 truncate font-mono text-(--ds-gray-1000)">{url}</span>
       <CopyControl
@@ -45,7 +50,7 @@ function LinkField({ url, busy, onCopy }: { url: string; busy: boolean; onCopy: 
         size={13}
         strokeWidth={1.75}
         disabled={busy}
-        class={cn(geist.ctlXs, 'disabled:pointer-events-none disabled:opacity-50')}
+        class={cn(geist.ctlXs, 'max-md:size-10 disabled:pointer-events-none disabled:opacity-50')}
       />
     </div>
   );
@@ -55,10 +60,9 @@ function LinkField({ url, busy, onCopy }: { url: string; busy: boolean; onCopy: 
 // mid-session, so it is read once rather than on every render.
 const hasShareSheet = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
-/** Fewer taps than typing an address — the friction was the email field, not a lack of desire to share. */
-function ShareSheet({ url }: { url: string }) {
+/** The OS share sheet for `url`. Fewer taps than typing an address: the friction was the email field. */
+function useNativeShare(url: string) {
   const [busy, setBusy] = useState(false);
-
   const send = async () => {
     if (busy) return;
     setBusy(true);
@@ -74,16 +78,35 @@ function ShareSheet({ url }: { url: string }) {
       setBusy(false);
     }
   };
+  return { busy, send: () => void send() };
+}
 
+/** On a desktop, a second path under the field: Copy stays the obvious action there. */
+function ShareSheet({ url }: { url: string }) {
+  const { busy, send } = useNativeShare(url);
+  return (
+    <ActionRow
+      icon={busy ? <Spinner /> : <Share2 size={14} strokeWidth={1.75} aria-hidden="true" />}
+      onClick={send}
+      disabled={busy}
+    >
+      Share…
+    </ActionRow>
+  );
+}
+
+/** On a phone, the one action: the OS sheet reaches Messages, Mail and Slack, and copies too. */
+function ShareButton({ url }: { url: string }) {
+  const { busy, send } = useNativeShare(url);
   return (
     <button
       type="button"
-      onClick={() => void send()}
+      onClick={send}
       disabled={busy}
-      class={cn(quietLinkBtn, 'inline-flex items-center gap-1 disabled:pointer-events-none disabled:opacity-50')}
+      class={cn(submitBtn, 'h-11 w-full text-ui-lg disabled:pointer-events-none disabled:opacity-50')}
     >
-      {busy ? <Spinner /> : <Share2 size={13} strokeWidth={1.75} aria-hidden="true" />}
-      Share…
+      {busy ? <Spinner /> : <Share2 size={15} strokeWidth={1.75} aria-hidden="true" />}
+      Share link
     </button>
   );
 }
@@ -102,9 +125,9 @@ function InviteByEmail({ id, url }: { id: string; url: string }) {
 
   if (!open) {
     return (
-      <button type="button" onClick={() => setOpen(true)} class={quietLinkBtn}>
+      <ActionRow icon={<Mail size={14} strokeWidth={1.75} aria-hidden="true" />} onClick={() => setOpen(true)}>
         Invite by email
-      </button>
+      </ActionRow>
     );
   }
 
@@ -126,7 +149,7 @@ function InviteByEmail({ id, url }: { id: string; url: string }) {
 
   return (
     <form
-      class="flex items-center gap-1.5"
+      class="flex items-center gap-1.5 px-3.5 py-2.5 max-md:px-4"
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
@@ -168,10 +191,9 @@ function CreateLink({ busy, onCreate }: { busy: boolean; onCreate: () => void })
   );
 }
 
+/** Plain, not a `Popover.Description`: the card also renders inside the phone's drawer. */
 function Note({ children }: { children: ComponentChildren }) {
-  return (
-    <Popover.Description className="text-meta leading-body m-0 text-(--ds-gray-900)">{children}</Popover.Description>
-  );
+  return <p class="text-meta leading-body m-0 text-(--ds-gray-900)">{children}</p>;
 }
 
 /** `/app/claim/:id` handles sign-in itself and keeps the id through the magic link. */
@@ -197,9 +219,9 @@ function ClaimPrompt({ id }: { id: string }) {
 }
 
 /**
- * The popover's second section, or null when there's nothing to show: a
- * project has no per-link access to set, and a link that doesn't exist yet
- * has nothing to set it on.
+ * The popover's lower sections, null where there's nothing to show: a project
+ * has no per-link access to set, and a link that doesn't exist yet has nothing
+ * to set it on. `footer` is the claim prompt, which sits on its own tinted floor.
  */
 function renderLinkSettings({
   pid,
@@ -211,77 +233,158 @@ function renderLinkSettings({
   id: string | null;
   owned: OwnedLink | undefined;
   checkingOwner: boolean;
-}): ComponentChildren {
-  if (pid || !id) return null;
-  if (owned) return <LinkSettings link={owned} />;
-  if (checkingOwner) return <Note>Checking who owns this link…</Note>;
-  return <ClaimPrompt id={id} />;
+}): { settings: ComponentChildren; footer: ComponentChildren } {
+  if (pid || !id) return { settings: null, footer: null };
+  if (owned) return { settings: <LinkSettings link={owned} />, footer: null };
+  if (checkingOwner) return { settings: null, footer: <Note>Checking who owns this link…</Note> };
+  return { settings: null, footer: <ClaimPrompt id={id} /> };
 }
 
 /** The way out to the full list. Owners only, so it never competes with the claim prompt above. */
 function ManageLinksRow() {
   return (
-    <a
+    // Outward, not the stock rightward arrow: this leaves the viewer for another page.
+    <ActionRow
       href="/app"
-      class={cn(
-        'text-meta flex h-10 items-center justify-between px-3.5 font-medium no-underline',
-        'text-(--ds-gray-900) transition-colors duration-150',
-        'hover:bg-(--ds-gray-alpha-100) hover:text-(--ds-gray-1000)',
-        // Inset, because the row is full-bleed inside an `overflow-hidden`
-        // shell — an outset ring would be clipped on three sides.
-        'outline-none focus-visible:outline-solid focus-visible:outline-2',
-        'focus-visible:-outline-offset-2 focus-visible:outline-(--ds-focus-color)',
-      )}
+      icon={<Link2 size={14} strokeWidth={1.75} aria-hidden="true" />}
+      trailing={<ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />}
     >
       Manage links
-      {/* Outward, not the stock rightward arrow: this leaves the viewer for another page. */}
-      <ArrowUpRight size={13} strokeWidth={1.75} aria-hidden="true" />
-    </a>
+    </ActionRow>
+  );
+}
+
+/** Opening the card is what first asks who is signed in, so a visitor who never shares never pays for it. */
+function useShareOpen() {
+  const [open, setOpen] = useState(false);
+  const asked = useRef(false);
+  const onOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (next && !asked.current && !user.value) {
+      asked.current = true;
+      void loadSession();
+    }
+  };
+  return { open, onOpenChange };
+}
+
+/**
+ * What the share card shows: the link, and for the person who owns it the
+ * who-can-edit and expiry controls that used to live only on the dashboard.
+ *
+ * Ownership comes from the same `/auth/links` list the dashboard reads, fetched
+ * the first time the card opens rather than on every viewer load.
+ */
+function useShareLink() {
+  const pid = projectId.value;
+  const id = annotationId.value;
+  const url = roomLink({ pid, id });
+  const owned = id ? links.value.find((link) => link.id === id) : undefined;
+  // Whichever id the card is actually showing a link for — a project or a
+  // page — since inviting doesn't care which kind it is, only that one exists.
+  const linkId = pid ?? id;
+  const { settings, footer } = renderLinkSettings({
+    pid,
+    id,
+    owned,
+    checkingOwner: sessionLoading.value || linksLoading.value,
+  });
+  return { share: shareRoom, pid, url, owned, linkId, settings, footer };
+}
+
+type ShareLink = ReturnType<typeof useShareLink>;
+
+/** The link itself, or the one action that makes it. */
+function LinkOrCreate({ link }: { link: ShareLink }) {
+  return link.url ? (
+    <LinkField url={link.url} busy={sharing.value} onCopy={link.share} />
+  ) : (
+    <CreateLink busy={sharing.value} onCreate={link.share} />
+  );
+}
+
+/** Everything under the link, the same on either surface: ways to send it, then who may edit it. */
+function ShareSections({ link, sheet }: { link: ShareLink; sheet: boolean }) {
+  const { pid, url, linkId, settings, footer, owned } = link;
+  return (
+    <>
+      {url && linkId && (
+        <>
+          <div class={geist.divider} />
+          <div class="flex flex-col py-1">
+            {sheet && hasShareSheet && <ShareSheet url={url} />}
+            {!hasShareSheet && <InviteByEmail id={linkId} url={url} />}
+            <FeedbackButtonSection kind={pid ? 'project' : 'page'} id={linkId} />
+          </div>
+        </>
+      )}
+
+      {settings && (
+        <>
+          <div class={geist.divider} />
+          <Block>{settings}</Block>
+        </>
+      )}
+
+      {owned && (
+        <>
+          <div class={geist.divider} />
+          <div class="py-1">
+            <ManageLinksRow />
+          </div>
+        </>
+      )}
+
+      {footer && (
+        <>
+          <div class={geist.divider} />
+          <div class="bg-(--ds-gray-100) px-3.5 py-3 max-md:px-4">{footer}</div>
+        </>
+      )}
+    </>
+  );
+}
+
+const SHARE_TITLE_CLS = 'text-ui tracking-ui m-0 font-semibold text-(--ds-gray-1000)';
+
+function PopoverShareBody() {
+  const link = useShareLink();
+  return (
+    <>
+      <Block>
+        <Popover.Title className={SHARE_TITLE_CLS}>Share</Popover.Title>
+        <LinkOrCreate link={link} />
+      </Block>
+      <ShareSections link={link} sheet />
+    </>
   );
 }
 
 /**
- * The share button's card: the link, and for the person who owns it the
- * who-can-edit and expiry controls that used to live only on the dashboard.
- *
- * Ownership comes from the same `/auth/links` list the dashboard reads, fetched
- * the first time the card opens rather than on every viewer load — a visitor
- * who never shares never pays for it.
+ * A phone's card leads with one full-width action at thumb height. The field
+ * stays above it for anyone who wants the address itself; email invites stay
+ * for the browsers with no share sheet.
  */
-export function SharePopover() {
-  const [open, setOpen] = useState(false);
-  const asked = useRef(false);
-  const {
-    actions: { share },
-  } = useViewerFrame();
-
-  const pid = projectId.value;
-  const id = annotationId.value;
-  // Built from the same helper `share()` copies from: a field displaying a link
-  // other than the one on the clipboard is a small lie.
-  const url = pid
-    ? shareUrl({ origin: location.origin, kind: 'project', id: pid, ref: 'web' })
-    : id
-      ? shareUrl({ origin: location.origin, kind: 'page', id, ref: 'web' })
-      : null;
-  const owned = id ? links.value.find((link) => link.id === id) : undefined;
-  // Whichever id the popover is actually showing a link for — a project or a
-  // page — since inviting doesn't care which kind it is, only that one exists.
-  const linkId = pid ?? id;
-
-  const settings = renderLinkSettings({ pid, id, owned, checkingOwner: sessionLoading.value || linksLoading.value });
-
+function DrawerShareBody() {
+  const link = useShareLink();
+  const { url } = link;
   return (
-    <Popover.Root
-      open={open}
-      onOpenChange={(next: boolean) => {
-        setOpen(next);
-        if (next && !asked.current && !user.value) {
-          asked.current = true;
-          void loadSession();
-        }
-      }}
-    >
+    <>
+      <div class="flex flex-col gap-3 px-4 pt-1 pb-4">
+        <h2 class="text-body m-0 font-semibold tracking-ui text-(--ds-gray-1000)">Share</h2>
+        <LinkOrCreate link={link} />
+        {url && hasShareSheet && <ShareButton url={url} />}
+      </div>
+      <ShareSections link={link} sheet={false} />
+    </>
+  );
+}
+
+/** The share card floating under its button in the desktop top bar. */
+export function SharePopover() {
+  const { open, onOpenChange } = useShareOpen();
+  return (
+    <Popover.Root open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger
         aria-label="Share"
         className={cn(geist.ctl, geist.ctlIdle, 'data-popup-open:bg-(--ds-gray-alpha-100)')}
@@ -306,34 +409,33 @@ export function SharePopover() {
               setting rows went ragged against each other. `overflow-hidden` keeps
               the full-bleed rules and the footer's hover fill inside the radius. */}
           <Popover.Popup className={cn(geist.surface, glass.font, 'w-95 overflow-hidden outline-none')}>
-            <Block>
-              <Popover.Title className="text-ui tracking-ui m-0 font-semibold text-(--ds-gray-1000)">
-                Share
-              </Popover.Title>
-              {url ? (
-                <LinkField url={url} busy={sharing.value} onCopy={share} />
-              ) : (
-                <CreateLink busy={sharing.value} onCreate={share} />
-              )}
-              {url && linkId && (hasShareSheet ? <ShareSheet url={url} /> : <InviteByEmail id={linkId} url={url} />)}
-            </Block>
-
-            {settings && (
-              <>
-                <div class={geist.divider} />
-                <Block>{settings}</Block>
-              </>
-            )}
-
-            {owned && (
-              <>
-                <div class={geist.divider} />
-                <ManageLinksRow />
-              </>
-            )}
+            <PopoverShareBody />
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
     </Popover.Root>
+  );
+}
+
+/** The same card on a phone: it rises from the bottom, where the button that opened it is. */
+export function ShareDrawer() {
+  const { open, onOpenChange } = useShareOpen();
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="Share"
+        aria-haspopup="dialog"
+        onClick={() => onOpenChange(true)}
+        class={cn(geist.ctl, open ? geist.ctlOn : geist.ctlIdle)}
+      >
+        <Upload size={16} strokeWidth={1.5} aria-hidden="true" />
+      </button>
+      <ModalSheet open={open} onOpenChange={onOpenChange} label="Share">
+        <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <DrawerShareBody />
+        </div>
+      </ModalSheet>
+    </>
   );
 }

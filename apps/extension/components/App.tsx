@@ -1,32 +1,23 @@
-import { cn } from '@marklayer/types';
+import { antHash } from '@marklayer/brand/links';
+import { cn } from '@marklayer/ui/cn';
 import { useSignalEffect } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
-import { tinykeys } from 'tinykeys';
-import { joinRoom, useRoomConnection } from '../lib/room';
-import { parseUrlHash } from '../lib/share';
-import {
-  activeTool,
-  bindFigmaKeys,
-  blockInteractions,
-  ensureHostMutationObserver,
-  ensureScrollTickListener,
-  handTool,
-  markersVisible,
-  operations,
-  redo,
-  showSettings,
-  showShareDialog,
-  theme,
-  toggleUiHidden,
-  uiHidden,
-  undo,
-  visible,
-} from '../lib/state';
+import { heldOps } from '../lib/batch';
+import { editableTarget } from '../lib/dom';
+import { bindFigmaKeys, bindKeymap, dismissTop, HISTORY_KEYS } from '../lib/keymap';
+import { useWindowMarkPointer } from '../lib/mark-hover';
+import { operations, redo, undo } from '../lib/ops';
+import { blockInteractions, markersVisible } from '../lib/prefs';
+import { joinRoom } from '../lib/room';
+import { activeTool, handTool } from '../lib/tool-state';
+import { toggleUiHidden, uiHidden, visible } from '../lib/ui-state';
 import { AreaLayer } from './AreaLayer';
+import { BatchSend, HeldPins } from './BatchSend';
 import { Canvas } from './Canvas';
 import { CommentLayer } from './CommentLayer';
 import { ContextMenu } from './ContextMenu';
 import { GuideLayer } from './GuideLayer';
+import { HintRow } from './HintRow';
 import { InspectorLayer } from './InspectorLayer';
 import { InspectorMarkerLayer } from './InspectorMarkerLayer';
 import { MeasureLayer } from './MeasureLayer';
@@ -38,74 +29,57 @@ import { ShareDialog } from './ShareDialog';
 import { TextLayer } from './TextLayer';
 import { Toasts } from './Toasts';
 import { Toolbar } from './Toolbar';
+import { useOverlayHost } from './useOverlayHost';
+
+// Matches the `duration-200` fade below; the unmount waits for it.
+const FADE_MS = 200;
 
 export function App() {
+  useWindowMarkPointer();
   useEffect(() => {
-    // Composed path lets us peek through the shadow root the page might be sitting in,
-    // so an input focused inside another extension or the proxied iframe still counts.
-    const editableTarget = (e: KeyboardEvent): HTMLElement | null => {
-      const t = e.composedPath()[0];
-      if (!(t instanceof HTMLElement)) return null;
-      const tag = t.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return t;
-      return null;
-    };
     const guard = (fn: (e: KeyboardEvent) => void) => (e: KeyboardEvent) => {
       if (!visible.value || editableTarget(e)) return;
       fn(e);
     };
 
-    const bindings: Record<string, (e: KeyboardEvent) => void> = {
-      'Alt+KeyA': (e) => {
+    const history = (fn: () => void) =>
+      guard((e) => {
         e.preventDefault();
-        visible.value = !visible.value;
-      },
-      '$mod+KeyZ': guard((e) => {
-        e.preventDefault();
-        undo();
-      }),
-      '$mod+Shift+KeyZ': guard((e) => {
-        e.preventDefault();
-        redo();
-      }),
-      '$mod+KeyY': guard((e) => {
-        e.preventDefault();
-        redo();
-      }),
-      Escape: (e) => {
-        if (!visible.value) return;
-        const t = editableTarget(e);
-        if (t) {
-          t.blur();
-          return;
-        }
-        // Nothing else is on screen to escape from, and it is the state a lost
-        // user hits Escape to get out of — so it unwinds first.
-        if (uiHidden.value) {
-          toggleUiHidden();
-          e.preventDefault();
-          return;
-        }
-        if (showSettings.value) {
-          showSettings.value = false;
-          e.preventDefault();
-          return;
-        }
-        if (showShareDialog.value) {
-          showShareDialog.value = false;
-          e.preventDefault();
-          return;
-        }
-        if (handTool.value) {
-          handTool.value = false;
-          e.preventDefault();
-          return;
-        }
-        activeTool.value = 'navigate';
-        e.preventDefault();
-      },
-    };
-    const unbind = tinykeys(window, bindings);
+        fn();
+      });
+
+    const unbind = bindKeymap({
+      scope: window,
+      bindings: [
+        {
+          keys: 'Alt+KeyA',
+          on: (e) => {
+            e.preventDefault();
+            visible.value = !visible.value;
+          },
+        },
+        ...HISTORY_KEYS.undo.keys.map((keys) => ({ keys, on: history(undo) })),
+        ...HISTORY_KEYS.redo.keys.map((keys) => ({ keys, on: history(redo) })),
+        {
+          keys: 'Escape',
+          on: (e) => {
+            if (!visible.value) return;
+            const t = editableTarget(e);
+            if (t) {
+              t.blur();
+              return;
+            }
+            e.preventDefault();
+            // Nothing else is on screen to escape from, and it is the state a lost
+            // user hits Escape to get out of — so it unwinds first.
+            if (uiHidden.value) toggleUiHidden();
+            else if (dismissTop()) return;
+            else if (handTool.value) handTool.value = false;
+            else activeTool.value = 'navigate';
+          },
+        },
+      ],
+    });
     const unbindFigma = bindFigmaKeys({ target: window, guard });
     return () => {
       unbind();
@@ -113,41 +87,22 @@ export function App() {
     };
   }, []);
 
-  // Warn before leaving page with unsaved drawings
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
-      if (operations.value.length > 0) e.preventDefault();
+      if (operations.value.length > 0 || heldOps.value.length > 0) e.preventDefault();
     };
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
   }, []);
 
-  // Single rAF-coalesced scroll listener feeds every annotation layer that
-  // repositions on scroll, replacing per-component listeners.
-  // Pair with the host-page MutationObserver so element-anchored ops
-  // re-resolve their selectors when the page reflows or SPA-routes.
-  useEffect(() => {
-    ensureScrollTickListener();
-    ensureHostMutationObserver();
-  }, []);
-
   // `joinRoom` merges rather than replaces, so arriving on a hashed link keeps
   // whatever was already drawn.
   useEffect(() => {
-    const params = parseUrlHash();
+    const params = antHash.parse(location.hash);
     if (params) joinRoom({ id: params.id });
   }, []);
 
-  useRoomConnection();
-
-  // Sync theme class to shadow host
-  useSignalEffect(() => {
-    const t = theme.value;
-    const host = document.querySelector('mark-layer')?.shadowRoot?.host;
-    if (!host) return;
-    host.classList.remove('ml-dark', 'ml-light');
-    t !== 'system' && host.classList.add(t === 'dark' ? 'ml-dark' : 'ml-light');
-  });
+  useOverlayHost();
 
   // Hiding markers implies review mode — drop back to navigate so users don't
   // try to draw on an invisible canvas.
@@ -163,7 +118,7 @@ export function App() {
       setMounted(true);
       return;
     }
-    const id = setTimeout(() => setMounted(false), 200);
+    const id = setTimeout(() => setMounted(false), FADE_MS);
     return () => clearTimeout(id);
   });
 
@@ -217,9 +172,14 @@ export function App() {
           than unmounted so a dragged toolbar comes back where it was left. */}
       <div class={cn(uiHidden.value && 'hidden')}>
         <Toolbar />
+        <div class="fixed bottom-20 left-1/2 -translate-x-1/2 z-2147483646">
+          <BatchSend />
+        </div>
       </div>
+      <HeldPins />
       <ShareDialog />
       <ContextMenu />
+      <HintRow />
       <Toasts />
     </div>
   );

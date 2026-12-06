@@ -1,31 +1,35 @@
+import { AgentFixBanner } from '@ext/components/AgentFixBanner';
 import { AttachmentGallery, AttachmentThumbs, ComposerActions, useAttachments } from '@ext/components/AttachmentPicker';
 import { Avatar } from '@ext/components/Avatar';
+import { CommentMedia } from '@ext/components/CommentMedia';
 import { TriageSection } from '@ext/components/CommentTriage';
 import { MentionText } from '@ext/components/MentionText';
 import { MentionTextarea, useMentions } from '@ext/components/MentionTextarea';
-import { PRIORITY_LEVELS, PRIORITY_META } from '@ext/components/PriorityPicker';
+import { PriorityBadge } from '@ext/components/PriorityPicker';
+import { Reactions } from '@ext/components/Reactions';
 import { SuggestionDiff } from '@ext/components/SelectionEdit';
+import { StatusDot } from '@ext/components/StatusDot';
 import { composerCls, textareaBareCls } from '@ext/lib/buttons';
+import { replyRequest } from '@ext/lib/checkFix';
 import { geist } from '@ext/lib/geist';
 import { glass } from '@ext/lib/glass';
-import {
-  color,
-  copyText,
-  getCommentStatus,
-  getReplies,
-  localUser,
-  pushReply,
-  setOpPriority,
-  toast,
-} from '@ext/lib/state';
+import { localUser } from '@ext/lib/identity';
+import { getReplies, pushReply, setOpPriority } from '@ext/lib/ops';
+import { color } from '@ext/lib/prefs';
+import { PRIORITY_LEVELS, PRIORITY_META } from '@ext/lib/priority';
+import { fileUrl, uploadFile } from '@ext/lib/share';
+import { getCommentStatus, STATUS_LABELS } from '@ext/lib/status-ui';
 import { timeAgo } from '@ext/lib/time';
+import { copyText, toast } from '@ext/lib/toasts';
 import type { AnnotationOp, CommentPriority, DrawOp } from '@ext/lib/types';
-import { cn, isAnchorableOp, isAnnotationOp } from '@marklayer/types';
+import { isAnchorableOp, isAnnotationOp } from '@marklayer/types/ops';
+import { cn } from '@marklayer/ui/cn';
 import { useSignalEffect } from '@preact/signals';
 import { ClipboardCopy, Crosshair, Minus } from 'lucide-preact';
 import type { ComponentChildren } from 'preact';
 import { useRef, useState } from 'preact/hooks';
-import { type AnnotationItem, itemAnchor } from './annotationItems';
+import { capture } from './analytics';
+import { type AnnotationItem, itemAnchor, opBody } from './annotationItems';
 import { LabelledField } from './IntegrationFields';
 import {
   fileTargets,
@@ -36,8 +40,9 @@ import {
   saveSecrets,
   stringField,
 } from './integrations';
+import { API_BASE, annotationId } from './projects';
 import { DEVICE_LABELS } from './shared';
-import { API_BASE, annotationId, fileUrl, uploadFile } from './signals';
+import { isReadonly } from './viewer-state';
 
 /** Local time, spelled out — the detail view has the room the list row does not. */
 const stamp = (ts: number) =>
@@ -64,6 +69,40 @@ function Section({ label, children }: { label: string; children: ComponentChildr
     <div class="px-4 py-3 border-b border-(--ds-gray-alpha-400)">
       <span class={cn(geist.sectionLabel, 'block mb-1.5')}>{label}</span>
       {children}
+    </div>
+  );
+}
+
+/**
+ * Triage as plain facts for a view-only session. The room refuses every write
+ * from one, but the local copy still took it, so a reader who pressed a live
+ * control saw a status the room never held until the next reload.
+ */
+function TriageSummary({ op }: { op: AnnotationOp }) {
+  const status = getCommentStatus(op);
+  const priority = op.priority ?? null;
+  const fact = 'flex items-center justify-between gap-3 text-ui';
+  return (
+    <div class="px-4 py-3 border-b border-(--ds-gray-alpha-400) flex flex-col gap-2">
+      <div class={fact}>
+        <span class={geist.sectionLabel}>Status</span>
+        <span class="inline-flex items-center gap-1.5 text-(--ds-gray-1000)">
+          <StatusDot status={status} />
+          {STATUS_LABELS[status]}
+        </span>
+      </div>
+      {op.assignee && (
+        <div class={fact}>
+          <span class={geist.sectionLabel}>Assignee</span>
+          <span class="text-(--ds-gray-1000) truncate">{op.assignee}</span>
+        </div>
+      )}
+      {priority && (
+        <div class={fact}>
+          <span class={geist.sectionLabel}>Priority</span>
+          <PriorityBadge priority={priority} />
+        </div>
+      )}
     </div>
   );
 }
@@ -166,17 +205,55 @@ function ContextSection({ op }: { op: DrawOp }) {
   );
 }
 
+/** The page's recent errors at the moment of the comment: real log text, so it is set in mono. */
+function PageErrorsSection({ op }: { op: DrawOp }) {
+  const errors = op.tool === 'comment' ? op.meta?.errors : undefined;
+  if (!errors?.length) return null;
+
+  return (
+    <div class="px-4 py-3 border-b border-(--ds-gray-alpha-400)">
+      <details>
+        <summary class={cn(geist.sectionLabel, 'cursor-pointer')}>
+          {errors.length} page {errors.length === 1 ? 'error' : 'errors'}
+        </summary>
+        <ul class="m-0 mt-2 p-0 list-none flex flex-col gap-1.5">
+          {errors.map((err) => (
+            <li key={`${err.at}-${err.message}`} class="font-mono text-meta text-(--ds-gray-1000) wrap-break-word">
+              {err.message}
+              {err.source && (
+                <span class="block text-(--ds-gray-900) truncate" title={err.source}>
+                  {err.source}
+                  {err.line ? `:${err.line}` : ''}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
 function Replies({ op }: { op: { id: string; x: number; y: number } }) {
   const [replying, setReplying] = useState(false);
   const replyRef = useRef<HTMLTextAreaElement>(null);
   const { mentionProps, mentions } = useMentions();
   const replies = getReplies(op.id);
-  const attachments = useAttachments(uploadFile);
+  const attachments = useAttachments({ upload: uploadFile });
+
+  // "Not fixed" asks for this box by thread id.
+  useSignalEffect(() => {
+    if (replyRequest.value !== op.id) return;
+    replyRequest.value = null;
+    setReplying(true);
+    setTimeout(() => replyRef.current?.focus(), 50);
+  });
 
   const submit = () => {
     const text = replyRef.current?.value.trim();
     if (!text || attachments.uploading) return;
     pushReply({ parent: op, text, mentions: mentions(), attachments: attachments.ids });
+    capture('reply_submitted', { chars: text.length, has_attachment: attachments.ids.length > 0 });
     if (replyRef.current) replyRef.current.value = '';
     attachments.reset();
     setReplying(false);
@@ -204,11 +281,12 @@ function Replies({ op }: { op: { id: string; x: number; y: number } }) {
               <MentionText text={reply.text} mentions={reply.mentions} />
             </p>
             {reply.attachments && <AttachmentGallery ids={reply.attachments} resolveUrl={fileUrl} />}
+            <Reactions class="mt-1.5" opId={reply.id} reactions={reply.reactions} />
           </div>
         </div>
       ))}
 
-      {replying ? (
+      {isReadonly.value ? null : replying ? (
         <div class="flex gap-2 mt-1">
           <Avatar name={localUser.name} color={color.value} size="sm" style={{ marginTop: 6 }} />
           <div class="flex-1">
@@ -271,7 +349,7 @@ function DetailBody({ item }: { item: AnnotationItem }) {
         >
           <MentionText text={item.op.text} mentions={item.op.mentions} />
         </p>
-        {item.op.attachments && <AttachmentGallery ids={item.op.attachments} resolveUrl={fileUrl} />}
+        <CommentMedia op={item.op} resolveUrl={fileUrl} />
       </>
     );
   }
@@ -301,7 +379,16 @@ function DetailBody({ item }: { item: AnnotationItem }) {
         <p class="text-meta text-(--ds-gray-900) m-0 mt-1.5 tabular-nums">
           {Math.round(Math.abs(op.endX - op.startX))} × {Math.round(Math.abs(op.endY - op.startY))} px
         </p>
+        {op.attachments && <AttachmentGallery ids={op.attachments} resolveUrl={fileUrl} />}
       </>
+    );
+  }
+
+  if (item.kind === 'inspect') {
+    return (
+      <p class="text-body text-(--ds-gray-1000) leading-body m-0" style={{ wordBreak: 'break-word' }}>
+        {opBody(item.op)}
+      </p>
     );
   }
 
@@ -486,13 +573,7 @@ function FileRow({ op }: { op: { id: string; x: number; y: number } }) {
  * answers "what is there"; this answers "what do I do about this one", which is
  * why triage, context and replies live here and not in a 340px-wide row.
  */
-export function AnnotationDetail({
-  item,
-  onScrollTo,
-}: {
-  item: AnnotationItem;
-  onScrollTo: (x: number, y: number) => void;
-}) {
+export function AnnotationDetail({ item, onScrollTo }: { item: AnnotationItem; onScrollTo: (y: number) => void }) {
   const { op } = item;
   const annotation = isAnnotationOp(op) ? op : null;
   const author = 'author' in op ? op.author : undefined;
@@ -500,7 +581,7 @@ export function AnnotationDetail({
   const anchor = itemAnchor(item);
 
   return (
-    <div class="flex-1 overflow-y-auto">
+    <div class="flex-1 overflow-y-auto overscroll-contain">
       <div class="px-4 pt-3.5 pb-3 border-b border-(--ds-gray-alpha-400)">
         <div class="flex items-center gap-2 mb-2">
           {item.kind === 'comment' ? (
@@ -520,7 +601,10 @@ export function AnnotationDetail({
           </div>
           <button
             type="button"
-            onClick={() => onScrollTo(anchor.x, anchor.y)}
+            onClick={() => {
+              onScrollTo(anchor.y);
+              capture('annotation_located', { tool: item.kind });
+            }}
             title="Scroll the page to this annotation"
             class={cn(geist.ctlSm, geist.ctlIdle)}
           >
@@ -528,26 +612,33 @@ export function AnnotationDetail({
           </button>
         </div>
         <DetailBody item={item} />
+        {item.kind !== 'text' && <Reactions class="mt-3" opId={item.op.id} reactions={item.op.reactions} />}
       </div>
 
-      {annotation && (
-        <>
-          <TriageSection
-            opId={annotation.id}
-            status={getCommentStatus(annotation)}
-            assignee={annotation.assignee ?? null}
-            class="px-4 py-3 border-b border-(--ds-gray-alpha-400)"
-          />
-          <PriorityRow op={annotation} />
-          <FileRow op={{ id: annotation.id, x: anchor.x, y: anchor.y }} />
-        </>
-      )}
+      {annotation &&
+        (isReadonly.value ? (
+          <TriageSummary op={annotation} />
+        ) : (
+          <>
+            <TriageSection
+              opId={annotation.id}
+              status={getCommentStatus(annotation)}
+              assignee={annotation.assignee ?? null}
+              class="px-4 py-3 border-b border-(--ds-gray-alpha-400)"
+            />
+            <PriorityRow op={annotation} />
+            <FileRow op={{ id: annotation.id, x: anchor.x, y: anchor.y }} />
+          </>
+        ))}
 
       <ContextSection op={op} />
+      <PageErrorsSection op={op} />
 
       {/* Every annotation that owns triage owns a thread, so a selection or an
           area takes replies on the same terms a comment does — anchored to the
           point the row already scrolls to. */}
+      {item.kind === 'comment' && <AgentFixBanner op={item.op} />}
+
       {annotation && <Replies op={{ id: annotation.id, x: anchor.x, y: anchor.y }} />}
     </div>
   );

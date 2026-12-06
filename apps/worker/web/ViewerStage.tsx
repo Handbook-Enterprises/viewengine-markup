@@ -1,37 +1,51 @@
-import { CommentPopover } from '@ext/components/CommentPopover';
+import { CommentPopover, CommentSheet } from '@ext/components/CommentPopover';
 import { PanLayer } from '@ext/components/PanLayer';
-import { activeTool, color, elementToolsUnavailable, lineWidth, panScrollBy, toolPaintsCanvas } from '@ext/lib/state';
-import type { TextOp } from '@ext/lib/types';
-import { cn } from '@marklayer/types';
+import { snapshotPin } from '@ext/lib/pin-shot';
+import { color, lineWidth } from '@ext/lib/prefs';
+import { fileUrl, transcribeFile, uploadFile } from '@ext/lib/share';
+import { makeTextOp } from '@ext/lib/text-op';
+import { activeTool, panScrollBy } from '@ext/lib/tool-state';
+import { toolPaintsCanvas } from '@ext/lib/tools';
+import { useCopyToClipboard } from '@ext/lib/useCopy';
+import { CHROME_STORE_URL } from '@marklayer/brand';
+import { displayHost, isHostedPagePath, isUploadPath } from '@marklayer/brand/links';
+import { cn } from '@marklayer/ui/cn';
 import { Loader2 } from 'lucide-preact';
-import { nanoid } from 'nanoid';
-import { classifyProxyError } from '../src/proxy-errors';
-import { AnnotationPanel, DockedAnnotationPanel } from './AnnotationPanel';
+import { FRAME_SANDBOX } from '../shared/frame-protocol';
+import { AnnotationPanel, AnnotationSheet, DockedAnnotationPanel } from './AnnotationPanel';
+import { capture } from './analytics';
 import { CursorLayer } from './CursorLayer';
-import { frameSrc, isUploadPath } from './docSource';
-import { captureAnchors, frameViewport } from './iframeOverlay';
-import { HOME_LINK_PROPS, Logo, TextInputOverlay } from './shared';
+import { DeviceOverview } from './DeviceOverview';
+import { audioConstraint } from './devicePrefs';
+import { frameSrc, liveRoomUrl } from './docSource';
+import { shootFrame } from './frameShot';
 import {
-  commentPopover,
+  captureAnchors,
+  frameViewport,
+  sameOriginWindow,
+  useFrameMarkPointer,
+  useFrameRectTracker,
+  wheelUnit,
+} from './iframeOverlay';
+import { annotationId, originalWidth, pageUrl, transcribeVideo, uploadVideo } from './projects';
+import { HOME_LINK_PROPS, Logo, TextInputOverlay } from './shared';
+import { annotationPanelOpen, commentPopover, selectionPopover, showAnnotationPanel, textInput } from './ui-state';
+import { DockedInfoPanel, InfoPanel } from './ViewerInfoPanel';
+import {
+  compactChrome,
   cssScale,
   DEVICE_WIDTHS,
   deviceAreas,
   deviceComments,
   deviceMode,
   deviceSelections,
-  fileUrl,
   iframeScrollY,
   isReadonly,
-  originalWidth,
-  pageUrl,
+  isStillFrame,
+  panelsDocked,
   pushDeviceOp,
-  STILL_FRAME,
-  selectionPopover,
-  textInput,
-  uploadFile,
-} from './signals';
-import { DockedInfoPanel, InfoPanel } from './ViewerInfoPanel';
-import { useViewerFrame } from './viewerFrame';
+} from './viewer-state';
+import { FIREWALL_ADVICE, useViewerFrame } from './viewerFrame';
 import { WebAreaLayer } from './WebAreaLayer';
 import { WebAreaShape } from './WebAreaShape';
 import { WebCommentPin } from './WebCommentPin';
@@ -87,10 +101,8 @@ function forwardWheel(e: WheelEvent) {
   const { currentTarget, target } = e;
   if (!(currentTarget instanceof Element) || !(target instanceof Element)) return;
   if (wheelHitsOwnScroller({ target, root: currentTarget })) return;
-  // Firefox reports lines, and a page gesture reports pages; both need real pixels.
-  const step = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
   e.preventDefault();
-  panScrollBy.value?.(0, e.deltaY * step);
+  panScrollBy.value?.(0, e.deltaY * wheelUnit({ e, pageHeight: window.innerHeight }));
 }
 
 /**
@@ -108,6 +120,36 @@ function pointerModes() {
   };
 }
 
+/** Our relay's own address, so the ask is one specific IP rather than "allow Cloudflare". */
+function OwnerFix({ ip }: { ip: string }) {
+  const { state } = useViewerFrame();
+  const { copied, copy } = useCopyToClipboard({ resetMs: 1600 });
+  const firewall = state.blockedFirewall.value;
+  const advice = firewall ? FIREWALL_ADVICE[firewall] : null;
+  const host = displayHost(pageUrl.value) ?? pageUrl.value;
+  return (
+    <div class="flex flex-col items-center gap-2 max-w-md">
+      <p class="text-ui text-ml-fg/70 leading-snug m-0">
+        {advice?.before ?? 'Own this site? Your host can allow ViewEngine Markup with one address:'}{' '}
+        <code class="px-1.5 py-0.5 rounded bg-ml-fg/8 font-mono text-meta text-ml-fg">{ip}</code>
+        {advice ? ` ${advice.after}` : '.'}
+      </p>
+      {advice && (
+        <button
+          type="button"
+          onClick={() => {
+            copy(advice.request({ ip, host }));
+            capture('owner_fix_copied', { firewall });
+          }}
+          class="px-3 py-1.5 rounded-lg border border-ml-fg/15 bg-transparent text-meta text-ml-fg cursor-pointer hover:bg-ml-fg/5 transition-colors"
+        >
+          {copied.value ? 'Copied' : 'Copy support request'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
  * Scroll container + `min-h-full` inner, rather than a centred flex box: the
  * ancestor clips on the y axis, so in a short device preview a centred box would
@@ -117,34 +159,46 @@ function pointerModes() {
 function PageFailure() {
   const { state } = useViewerFrame();
   const copy = state.failureCopy.value;
+  const upload = isUploadPath(pageUrl.value);
+  const hosted = isHostedPagePath(pageUrl.value);
+  const ip = state.blockedEgressIp.value;
+  const openHref = upload
+    ? pageUrl.value
+    : liveRoomUrl({ url: pageUrl.value, width: originalWidth.value, id: annotationId.value });
   return (
     <div class="absolute inset-0 z-10 overflow-y-auto bg-ml-bg-viewer">
       <div class="min-h-full flex flex-col items-center justify-center gap-4 px-8 py-10 text-center">
         <Logo size={48} />
         <h2 class="text-body font-semibold text-ml-fg m-0">{copy.title}</h2>
         <p class="text-ui text-ml-fg/70 max-w-md leading-snug m-0">{copy.body}</p>
-        {/* Our relay's own address, so the ask is one specific IP rather than
-            "allow Cloudflare", which is every Worker on the platform. */}
-        {state.renderFailed.value === 'firewall' && state.blockedEgressIp.value && (
-          <p class="text-ui text-ml-fg/70 max-w-md leading-snug m-0">
-            Own this site? Your host can allow ViewEngine Markup with one address:{' '}
-            <code class="px-1.5 py-0.5 rounded bg-ml-fg/8 font-mono text-meta text-ml-fg">
-              {state.blockedEgressIp.value}
-            </code>
-            .
-          </p>
-        )}
+        {state.renderFailed.value === 'firewall' && ip && <OwnerFix ip={ip} />}
         {/* One primary action; the escape route is a text link rather than a
             second outlined button, so the recovery path has a clear rank. */}
         <div class="flex flex-col items-center gap-3">
-          <a
-            href={pageUrl.value}
-            target="_blank"
-            rel="noreferrer"
-            class="px-4 py-2 rounded-lg bg-ml-btn text-ml-btn-fg text-ui font-medium no-underline hover:bg-ml-btn-hover transition-colors"
-          >
-            {isUploadPath(pageUrl.value) ? 'Open the file' : 'Open original site'}
-          </a>
+          {/* An uploaded page renders only inside this frame, so there is nothing to open. */}
+          {!hosted && (
+            <a
+              href={openHref}
+              target="_blank"
+              rel="noreferrer"
+              class="px-4 py-2 rounded-lg bg-ml-btn text-ml-btn-fg text-ui font-medium no-underline hover:bg-ml-btn-hover transition-colors"
+            >
+              {upload ? 'Open the file' : 'Open on the live site'}
+            </a>
+          )}
+          {!upload && !hosted && (
+            <p class="text-meta text-ml-fg/60 max-w-xs leading-snug m-0">
+              Then click the MarkLayer extension's icon to load these annotations there.{' '}
+              <a
+                href={CHROME_STORE_URL}
+                target="_blank"
+                rel="noreferrer"
+                class="text-ml-fg/70 underline underline-offset-2 hover:text-ml-fg"
+              >
+                Get the extension
+              </a>
+            </p>
+          )}
           <a
             {...HOME_LINK_PROPS}
             class="text-ui text-ml-fg/70 underline underline-offset-2 hover:text-ml-fg transition-colors"
@@ -186,43 +240,9 @@ function ProxiedPage() {
       ref={meta.frameRef}
       title="Annotated page"
       src={pageUrl.value ? frameSrc({ url: pageUrl.value }) : undefined}
-      sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
-      onLoad={() => {
-        state.iframeLoaded.value = true;
-        if (!pageUrl.value) return;
-        // Proxy injects data-marklayer="1" on success; missing marker means an error response was served.
-        const doc = meta.frameRef.current?.contentDocument;
-        // A PDF or an image has no element tree worth inspecting and no responsive
-        // layout to resize, so the tools and device sizes that act on those come off.
-        elementToolsUnavailable.value = doc?.documentElement?.dataset?.doc === '1';
-        if (STILL_FRAME && doc) {
-          const style = doc.createElement('style');
-          style.textContent = 'html,body{overflow:hidden !important}';
-          doc.head?.appendChild(style);
-        }
-        if (doc?.documentElement?.dataset?.marklayer === '1') {
-          // A page that arrives after the give-up bound still rendered, so clear
-          // that failure instead of leaving its screen parked over a working page.
-          // Only `timeout` is cleared here: a firewall notice can land before
-          // `load` and has to survive it.
-          if (state.renderFailed.value === 'timeout') state.renderFailed.value = null;
-          actions.reportRenderSuccess();
-          return;
-        }
-        actions.reportRenderFailure('no-marker', {
-          proxy_error: classifyProxyError(doc?.body?.textContent),
-          // `empty` was collapsing two unrelated causes: the proxy served a blank
-          // body, and the frame navigated itself cross-origin so its document is
-          // unreachable. Only the second is a page escaping the proxy, and telling
-          // them apart is what decides whether there is anything here to fix.
-          doc_reachable: Boolean(doc),
-        });
-        state.renderFailed.value = 'no-marker';
-      }}
-      onError={() => {
-        actions.reportRenderFailure('iframe-error');
-        state.renderFailed.value = 'iframe-error';
-      }}
+      sandbox={FRAME_SANDBOX}
+      onLoad={actions.frameLoaded}
+      onError={actions.frameErrored}
       class={cn(
         // ph-no-capture: the proxied page is same-origin, so session replay
         // would record its contents — block it and replay only our chrome.
@@ -237,16 +257,17 @@ function ProxiedPage() {
 /** Anchored annotations that render as DOM rather than into the canvas. */
 function AnchoredOps({ frameDoc }: { frameDoc: Document | null | undefined }) {
   const scrollY = iframeScrollY.value;
+  useFrameMarkPointer(useViewerFrame().meta.frameRef);
   return (
     <>
       <div class="absolute inset-0 pointer-events-none overflow-hidden">
         {deviceSelections.value.map((op) => (
-          <WebSelectionHighlight key={op.id} op={op} scale={1} scrollY={scrollY} frameDoc={frameDoc} />
+          <WebSelectionHighlight key={op.id} op={op} scrollY={scrollY} frameDoc={frameDoc} />
         ))}
       </div>
       <div class="absolute inset-0 pointer-events-none overflow-hidden">
         {deviceAreas.value.map((op) => (
-          <WebAreaShape key={op.id} op={op} scale={1} scrollY={scrollY} frameDoc={frameDoc} />
+          <WebAreaShape key={op.id} op={op} scrollY={scrollY} frameDoc={frameDoc} />
         ))}
       </div>
     </>
@@ -293,24 +314,21 @@ function TextPlacement() {
         <TextInputOverlay
           x={textInput.value.x}
           y={textInput.value.y}
-          scale={1}
           scrollY={iframeScrollY.value}
           onCommit={(text) => {
             if (text && textInput.value) {
               const { x, y } = textInput.value;
-              const op: TextOp = {
-                id: nanoid(),
-                tool: 'text',
-                text,
-                x,
-                y,
-                fontSize: Math.max(14, lineWidth.value * 6),
-                color: color.value,
-                lineWidth: lineWidth.value,
+              pushDeviceOp({
+                ...makeTextOp({
+                  text,
+                  x,
+                  y,
+                  color: color.value,
+                  lineWidth: lineWidth.value,
+                  viewport: frameViewport(frameRef.current),
+                }),
                 ...captureAnchors({ frame: frameRef.current, x, y }),
-                captureViewport: frameViewport(frameRef.current),
-              };
-              pushDeviceOp(op);
+              });
             }
             textInput.value = null;
           }}
@@ -335,7 +353,7 @@ function PageSurface() {
   return (
     <div
       ref={innerRef}
-      onWheel={STILL_FRAME ? undefined : forwardWheel}
+      onWheel={isStillFrame.value ? undefined : forwardWheel}
       class="absolute top-0 left-0 will-change-transform"
       style={{
         width: deviceMode.value === 'desktop' ? originalWidth.value || '100%' : DEVICE_WIDTHS[deviceMode.value],
@@ -349,9 +367,14 @@ function PageSurface() {
 
       <canvas
         ref={canvasRef}
-        onMouseDown={startDrawing}
+        onPointerDown={startDrawing}
         class="absolute inset-0"
-        style={{ pointerEvents: modes.canvas ? 'auto' : 'none', cursor: modes.canvas ? 'crosshair' : 'default' }}
+        style={{
+          pointerEvents: modes.canvas ? 'auto' : 'none',
+          cursor: modes.canvas ? 'crosshair' : 'default',
+          // Without it iPad Safari claims a finger or Pencil drag as a scroll and cancels the stroke.
+          touchAction: 'none',
+        }}
       />
 
       <div
@@ -359,11 +382,18 @@ function PageSurface() {
         style={{ pointerEvents: modes.comment ? 'auto' : 'none', cursor: modes.comment ? 'crosshair' : 'default' }}
         onClick={(e) => {
           if (modes.tool !== 'comment') return;
-          commentPopover.value = canvasCoords(e);
+          // An open thread on a phone covers half the page: a tap beside it puts
+          // the thread away rather than starting a second comment under it.
+          if (compactChrome.value && annotationPanelOpen.value) {
+            showAnnotationPanel.value = false;
+            return;
+          }
+          const at = canvasCoords(e);
+          commentPopover.value = { ...at, snapshot: shootPin({ frame: frameRef.current, at }) };
         }}
       >
         {deviceComments.value.map((c) => (
-          <WebCommentPin key={c.id} op={c} scale={1} scrollY={iframeScrollY.value} frameDoc={frameDoc} />
+          <WebCommentPin key={c.id} op={c} scrollY={iframeScrollY.value} frameDoc={frameDoc} />
         ))}
       </div>
 
@@ -371,10 +401,23 @@ function PageSurface() {
       <TextPlacement />
 
       {!isReadonly.value && <AuthoringLayers />}
-      <CursorLayer scale={1} scrollY={iframeScrollY.value} />
+      <CursorLayer scrollY={iframeScrollY.value} />
       <PanLayer class="absolute inset-0 z-20" />
     </div>
   );
+}
+
+/** Starts the screenshot around a new pin, of what is on screen in the frame right now. */
+function shootPin({ frame, at }: { frame: HTMLIFrameElement | null; at: { x: number; y: number } }) {
+  // `clientWidth`, not `innerWidth`: the shot is cut from the root's own box, which stops short of the scrollbar.
+  const width = frame?.contentDocument?.documentElement.clientWidth ?? 0;
+  return snapshotPin({
+    shoot: (crop) => shootFrame({ frame, crop }),
+    pin: at,
+    viewport: { x: 0, y: iframeScrollY.value, width, height: sameOriginWindow(frame)?.innerHeight ?? 0 },
+    color: color.value,
+    upload: uploadFile,
+  });
 }
 
 /** The comment being written, if any. Its own component so the placement point
@@ -382,19 +425,29 @@ function PageSurface() {
 function PendingComment({ frameRef }: { frameRef: { current: HTMLIFrameElement | null } }) {
   const at = commentPopover.value;
   if (!at) return null;
+  const draft = {
+    at,
+    capture: () => ({
+      ...captureAnchors({ frame: frameRef.current, x: at.x, y: at.y }),
+      captureViewport: frameViewport(frameRef.current),
+    }),
+    push: pushDeviceOp,
+    onClose: () => {
+      commentPopover.value = null;
+    },
+    media: {
+      upload: uploadFile,
+      resolveUrl: fileUrl,
+      voice: { transcribe: transcribeFile, constraint: audioConstraint },
+      video: { upload: uploadVideo, transcribe: transcribeVideo },
+      snapshot: at.snapshot,
+    },
+  };
+  if (compactChrome.value) return <CommentSheet {...draft} />;
   return (
     <CommentPopover
-      at={at}
+      {...draft}
       anchorAt={{ x: at.x * cssScale.value, y: (at.y - iframeScrollY.value) * cssScale.value }}
-      capture={() => ({
-        ...captureAnchors({ frame: frameRef.current, x: at.x, y: at.y }),
-        captureViewport: frameViewport(frameRef.current),
-      })}
-      push={pushDeviceOp}
-      onClose={() => {
-        commentPopover.value = null;
-      }}
-      attachments={{ upload: uploadFile, resolveUrl: fileUrl }}
     />
   );
 }
@@ -450,10 +503,13 @@ function DeviceFrame() {
 
 export function ViewerStage() {
   const {
-    actions: { buildExportData, scrollToAnnotation },
+    actions: { scrollToAnnotation },
+    meta: { frameRef, viewerRef },
   } = useViewerFrame();
-  const panels = { onScrollTo: scrollToAnnotation, getExportData: buildExportData };
-  const desktop = deviceMode.value === 'desktop';
+  useFrameRectTracker({ frameRef, viewerRef });
+  const panels = { onScrollTo: scrollToAnnotation };
+  const docked = panelsDocked.value;
+  const Panel = compactChrome.value ? AnnotationSheet : AnnotationPanel;
 
   return (
     /* `mx-auto` (not `justify-center`) so flex auto-margins collapse on overflow
@@ -464,19 +520,21 @@ export function ViewerStage() {
       <div
         class={cn(
           'absolute inset-0 overflow-y-hidden flex items-stretch',
-          STILL_FRAME ? 'overflow-x-hidden' : 'overflow-x-auto',
+          isStillFrame.value ? 'overflow-x-hidden' : 'overflow-x-auto',
         )}
       >
-        {!desktop && <DockedInfoPanel />}
+        {docked && <DockedInfoPanel />}
         <DeviceFrame />
-        {!desktop && <DockedAnnotationPanel {...panels} />}
+        {docked && <DockedAnnotationPanel {...panels} />}
       </div>
 
       {/* Flush sidebars, outside the scroller: they overlay the frame rather than
           compress it (a squeezed frame is no longer that viewport) and they stay
           put when the frame scrolls sideways under them. */}
-      {desktop && <InfoPanel />}
-      {desktop && <AnnotationPanel {...panels} />}
+      {!docked && <InfoPanel />}
+      {!docked && <Panel {...panels} />}
+
+      <DeviceOverview />
     </div>
   );
 }

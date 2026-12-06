@@ -1,6 +1,6 @@
 {
   "name": "marklayer-mcp",
-  "version": "0.5.0",
+  "version": "0.6.2",
   "mcpName": "io.github.thevrus/marklayer",
   "description": "MCP server that bridges MarkLayer annotations to AI coding agents.",
   "type": "module",
@@ -41,6 +41,7 @@
   },
   "devDependencies": {
     "@marklayer/agent-tools": "workspace:*",
+    "@marklayer/brand": "workspace:*",
     "@marklayer/types": "workspace:*",
     "@types/bun": "^1.4.0",
     "@types/node": "^26.4.0",

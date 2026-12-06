@@ -1,23 +1,23 @@
 import {
   type AreaDraft,
   AreaPopover,
+  areaOpFrom,
   type DraftAreaState,
   type DraftRect,
   rectFromDraft,
 } from '@ext/components/AreaLayer';
-import { injectCrosshairCursor } from '@ext/lib/dom';
+import { injectDragSurface } from '@ext/lib/dom';
+import { color } from '@ext/lib/prefs';
 import { constrainEnd, hexToRgba } from '@ext/lib/renderer';
 import { scrollOffset } from '@ext/lib/scroller';
-
-import { activeTool, color, lineWidth, signedBy } from '@ext/lib/state';
-import type { AreaOp } from '@ext/lib/types';
+import { activeTool } from '@ext/lib/tool-state';
 import { useSignal, useSignalEffect } from '@preact/signals';
-import { nanoid } from 'nanoid';
 import { createPortal } from 'preact/compat';
 import { useRef } from 'preact/hooks';
 import { tinykeys } from 'tinykeys';
-import { captureAnchors, frameViewport, isElementNode, useIframeOverlay } from './iframeOverlay';
-import { cssScale, iframeScrollY, pushDeviceOp } from './signals';
+import { capture } from './analytics';
+import { captureAnchors, frameViewport, isElementNode, sameOriginWindow, useIframeOverlay } from './iframeOverlay';
+import { cssScale, iframeScrollY, pushDeviceOp } from './viewer-state';
 
 /** Pointer position in the framed page's document space. */
 const docPoint = (win: Window, e: PointerEvent) => {
@@ -28,8 +28,6 @@ const docPoint = (win: Window, e: PointerEvent) => {
 export function WebAreaLayer({ frameRef }: { frameRef: { current: HTMLIFrameElement | null } }) {
   const draft = useSignal<DraftAreaState | null>(null);
   const pending = useSignal<DraftRect | null>(null);
-  const winRef = useRef<Window | null>(null);
-  const docRef = useRef<Document | null>(null);
   const lastRaw = useRef<{ x: number; y: number } | null>(null);
   const shiftHeld = useRef(false);
 
@@ -42,9 +40,6 @@ export function WebAreaLayer({ frameRef }: { frameRef: { current: HTMLIFrameElem
   };
 
   useIframeOverlay(frameRef, ({ win, doc }) => {
-    winRef.current = win;
-    docRef.current = doc;
-
     const onPointerDown = (e: PointerEvent) => {
       if (activeTool.value !== 'area' || pending.value) return;
       if (e.button !== 0) return;
@@ -87,23 +82,20 @@ export function WebAreaLayer({ frameRef }: { frameRef: { current: HTMLIFrameElem
       pending.value = r;
     };
 
-    // Suppress page click handlers (links, etc.) while drawing an area.
     const onClick = (e: MouseEvent) => {
       if (activeTool.value !== 'area') return;
       e.preventDefault();
       e.stopPropagation();
     };
 
-    // Bind on both windows so focus on either side of the iframe boundary toggles the constraint.
+    // Keys in the frame reach the host window as `ml-key`, so this hears Shift from either side.
     const setShift = (next: boolean) => {
       if (shiftHeld.current === next) return;
       shiftHeld.current = next;
       if (draft.value) applyConstraint();
     };
-    const unbindShiftFrameDown = tinykeys(win, { Shift: () => setShift(true) });
-    const unbindShiftFrameUp = tinykeys(win, { Shift: () => setShift(false) }, { event: 'keyup' });
-    const unbindShiftHostDown = tinykeys(window, { Shift: () => setShift(true) });
-    const unbindShiftHostUp = tinykeys(window, { Shift: () => setShift(false) }, { event: 'keyup' });
+    const unbindShiftDown = tinykeys(window, { Shift: () => setShift(true) });
+    const unbindShiftUp = tinykeys(window, { Shift: () => setShift(false) }, { event: 'keyup' });
 
     win.addEventListener('pointerdown', onPointerDown, true);
     win.addEventListener('pointermove', onPointerMove, true);
@@ -117,17 +109,14 @@ export function WebAreaLayer({ frameRef }: { frameRef: { current: HTMLIFrameElem
         win.removeEventListener('pointerup', onPointerUp, true);
         win.removeEventListener('pointercancel', onPointerUp, true);
         win.removeEventListener('click', onClick, true);
-        unbindShiftFrameDown();
-        unbindShiftFrameUp();
       } catch {
         /* iframe may have navigated cross-origin */
       }
-      unbindShiftHostDown();
-      unbindShiftHostUp();
+      unbindShiftDown();
+      unbindShiftUp();
     };
   });
 
-  // Reset transient state when leaving the tool.
   useSignalEffect(() => {
     if (activeTool.value !== 'area') {
       draft.value = null;
@@ -137,7 +126,7 @@ export function WebAreaLayer({ frameRef }: { frameRef: { current: HTMLIFrameElem
 
   useSignalEffect(() => {
     if (activeTool.value !== 'area') return;
-    return injectCrosshairCursor(frameRef.current?.contentDocument);
+    return injectDragSurface(frameRef.current?.contentDocument);
   });
 
   // Subscribe to iframeScrollY so the preview repositions while the user holds-and-drags
@@ -152,7 +141,7 @@ export function WebAreaLayer({ frameRef }: { frameRef: { current: HTMLIFrameElem
   const toHostViewport = (r: DraftRect | null) => {
     if (!r || !frame) return null;
     const fr = frame.getBoundingClientRect();
-    const win = winRef.current;
+    const win = sameOriginWindow(frame);
     const { x: sx, y: sy } = win ? scrollOffset(win) : { x: 0, y: iframeScrollY.value };
     const s = cssScale.value;
     return { x: fr.left + (r.x - sx) * s, y: fr.top + (r.y - sy) * s, w: r.w * s, h: r.h * s };
@@ -160,7 +149,8 @@ export function WebAreaLayer({ frameRef }: { frameRef: { current: HTMLIFrameElem
 
   const hostRect = toHostViewport(draftRect);
 
-  const commit = ({ comment, priority, mentions }: AreaDraft) => {
+  const commit = (draft: AreaDraft) => {
+    const { comment, priority, mentions } = draft;
     const r = pending.value;
     if (!r) return;
     // Hit-test the rect's centre, but anchor to its top-left.
@@ -170,28 +160,21 @@ export function WebAreaLayer({ frameRef }: { frameRef: { current: HTMLIFrameElem
       y: r.y + r.h / 2,
       anchor: { x: r.x, y: r.y },
     });
-    const op: AreaOp = {
-      id: nanoid(),
-      tool: 'area',
-      color: color.value,
-      lineWidth: lineWidth.value,
-      startX: r.x,
-      startY: r.y,
-      endX: r.x + r.w,
-      endY: r.y + r.h,
-      comment: comment || undefined,
-      priority,
-      mentions: mentions?.length ? mentions : undefined,
-      ts: Date.now(),
-      ...signedBy(),
-      ...anchors,
-      captureViewport: frameViewport(frameRef.current),
-    };
+    const op = areaOpFrom({ rect: r, draft, anchors, captureViewport: frameViewport(frameRef.current) });
     pushDeviceOp(op);
+    capture('area_committed', {
+      has_note: Boolean(comment),
+      has_priority: Boolean(priority),
+      mentions: mentions?.length ?? 0,
+      markup_strokes: 0,
+      width: Math.round(r.w),
+      height: Math.round(r.h),
+    });
     pending.value = null;
   };
 
   const cancel = () => {
+    capture('area_cancelled', { markup_strokes: 0 });
     pending.value = null;
   };
 

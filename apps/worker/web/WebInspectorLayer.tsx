@@ -1,16 +1,11 @@
-import {
-  HoverHighlight,
-  type HoverState,
-  InspectorStackPanel,
-  SelectedHighlight,
-  SelectedPanel,
-} from '@ext/components/InspectorLayer';
+import { type HoverState, InspectorOverlay } from '@ext/components/InspectorLayer';
 import { injectCrosshairCursor } from '@ext/lib/dom';
 import { getSelector, type SelectedInfo, snapshotElement } from '@ext/lib/selector';
-import { activeTool } from '@ext/lib/state';
+import { activeTool } from '@ext/lib/tool-state';
 import { useComputed, useSignal, useSignalEffect } from '@preact/signals';
 import { createPortal } from 'preact/compat';
 import { useCallback, useRef } from 'preact/hooks';
+import { capture } from './analytics';
 import { isElementNode, rectsEqual, toViewportRect, useIframeOverlay, useIframeRectSync } from './iframeOverlay';
 
 export function WebInspectorLayer({ frameRef }: { frameRef: { current: HTMLIFrameElement | null } }) {
@@ -62,6 +57,7 @@ export function WebInspectorLayer({ frameRef }: { frameRef: { current: HTMLIFram
       const rect = toViewportRect(frame, el);
       selectedSelectorRef.current = selector;
       selectedElRef.current = el;
+      capture('inspector_element_picked');
       selected.value = snapshotElement(el, selector, rect);
     };
 
@@ -90,29 +86,28 @@ export function WebInspectorLayer({ frameRef }: { frameRef: { current: HTMLIFram
     selectedElRef.current = null;
   });
 
-  useIframeRectSync(
-    () => hasSelected.value,
-    () => {
-      const frame = frameRef.current;
-      if (!frame) return;
-      let el = selectedElRef.current;
-      if (el && !el.isConnected) {
-        const doc = frame.contentDocument;
-        const sel = selectedSelectorRef.current;
-        el = doc && sel ? (doc.querySelector(sel) ?? null) : null;
-        selectedElRef.current = el;
-      }
-      if (!el) {
-        selected.value = null;
-        return;
-      }
-      const rect = toViewportRect(frame, el);
-      const cur = selected.peek();
-      if (!cur) return;
-      if (rectsEqual(rect, cur.rect)) return;
-      selected.value = { ...cur, rect };
-    },
-  );
+  const refresh = () => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    let el = selectedElRef.current;
+    if (el && !el.isConnected) {
+      const doc = frame.contentDocument;
+      const sel = selectedSelectorRef.current;
+      el = doc && sel ? (doc.querySelector(sel) ?? null) : null;
+      selectedElRef.current = el;
+    }
+    if (!el) {
+      selected.value = null;
+      return;
+    }
+    const rect = toViewportRect(frame, el);
+    const cur = selected.peek();
+    if (!cur) return;
+    if (rectsEqual(rect, cur.rect)) return;
+    selected.value = { ...cur, rect };
+  };
+
+  useIframeRectSync(() => hasSelected.value, refresh);
 
   useSignalEffect(() => {
     if (activeTool.value !== 'inspect') return;
@@ -122,21 +117,15 @@ export function WebInspectorLayer({ frameRef }: { frameRef: { current: HTMLIFram
   if (activeTool.value !== 'inspect') return null;
 
   return createPortal(
-    <>
-      {hover.value && !selected.value && <HoverHighlight state={hover.value} />}
-      {selected.value && (
-        <>
-          <SelectedHighlight rect={selected.value.rect} />
-          <SelectedPanel
-            state={selected.value}
-            onClose={() => {
-              selected.value = null;
-            }}
-          />
-        </>
-      )}
-      <InspectorStackPanel />
-    </>,
+    <InspectorOverlay
+      hover={hover.value}
+      selected={selected.value}
+      el={selectedElRef.current}
+      onClose={() => {
+        selected.value = null;
+      }}
+      onStyleChange={refresh}
+    />,
     document.body,
   );
 }

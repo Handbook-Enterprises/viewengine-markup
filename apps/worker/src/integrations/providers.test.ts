@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import type { DrawOp } from '@marklayer/types';
+import type { DrawOp } from '@marklayer/types/ops';
+import { validateIntegration } from './deliver';
 import { PROVIDERS, providerList } from './providers';
 import { type Notifiable, notifiableFrom, type RoomEvent } from './types';
 
@@ -39,7 +40,7 @@ describe('notifiableFrom', () => {
 });
 
 /** A config each provider will actually accept, so the shared tests can render. */
-const configs: Record<string, unknown> = {
+const configs: Record<string, Record<string, string>> = {
   slack: config,
   teams: config,
   discord: config,
@@ -47,6 +48,10 @@ const configs: Record<string, unknown> = {
   linear: { apiKey: 'lin_api_x', teamId: 'ENG' },
   github: { token: 'ghp_x', repo: 'acme/site' },
   jira: { site: 'acme', email: 'ada@acme.com', apiToken: 'tok', projectKey: 'PROJ', issueType: 'Task' },
+  trello: { apiKey: 'key', token: 'tok', listId: 'list1' },
+  zapier: { url: 'https://hooks.zapier.com/hooks/catch/1/abc/' },
+  notion: { token: 'ntn_x', pageId: 'https://www.notion.so/acme/Feedback-0123456789abcdef0123456789abcdef' },
+  clickup: { token: 'pk_x', listId: '901234567' },
 };
 
 /** The event a destination is for: chat posts every batch, a tracker is asked. */
@@ -79,12 +84,12 @@ describe('every provider', () => {
     }
   });
 
-  test('every field the client must render has a type it knows', () => {
+  // `fields` is all the settings form can ask for, so a shape field missing from it can never be filled in.
+  test('can be configured from nothing but the fields it declares', () => {
     for (const provider of providerList) {
-      expect(provider.fields.length).toBeGreaterThan(0);
-      for (const field of provider.fields) {
-        expect(['url', 'text', 'secret']).toContain(field.type);
-      }
+      const asked = provider.fields.map((field) => [field.name, configs[provider.id]?.[field.name]]);
+      const rendered = provider.render({ event: eventFor(provider), config: Object.fromEntries(asked), ...args });
+      expect(rendered).not.toBeNull();
     }
   });
 });
@@ -92,8 +97,8 @@ describe('every provider', () => {
 describe('issue trackers', () => {
   const trackers = providerList.filter((p) => p.trigger === 'manual');
 
-  test('there are three of them, and they are the manual ones', () => {
-    expect(trackers.map((p) => p.id).sort()).toEqual(['github', 'jira', 'linear']);
+  test('there are six of them, and they are the manual ones', () => {
+    expect(trackers.map((p) => p.id).sort()).toEqual(['clickup', 'github', 'jira', 'linear', 'notion', 'trello']);
   });
 
   // The whole reason `trigger` exists. An issue per comment, filed unasked off
@@ -189,7 +194,7 @@ describe('jira', () => {
 
   test('refuses a site that is not a bare tenant name', () => {
     for (const site of ['acme.atlassian.net', 'evil.test/acme', 'acme/../other', '-acme', '']) {
-      expect(render({ ...(configs.jira as object), site })).toBeNull();
+      expect(render({ ...configs.jira, site })).toBeNull();
     }
   });
 
@@ -200,7 +205,7 @@ describe('jira', () => {
   // btoa throws over code point 255, and an accented name should not take the
   // integration down.
   test('survives a non-ASCII account name', () => {
-    const rendered = render({ ...(configs.jira as object), email: 'ada@açme.com' });
+    const rendered = render({ ...configs.jira, email: 'ada@açme.com' });
     expect(rendered?.headers.Authorization).toStartWith('Basic ');
   });
 
@@ -254,5 +259,90 @@ describe('webhook', () => {
       page: 'https://example.com',
     });
     expect(body.items[0]).toMatchObject({ author: 'Ada', kind: 'Comment' });
+  });
+});
+
+// The pin's screenshot rides `attachments`; dropped anywhere on the way, a destination just gets text.
+describe('screenshots', () => {
+  const comment: DrawOp = {
+    ...base,
+    tool: 'comment',
+    num: 1,
+    text: 'Contrast fails',
+    x: 0,
+    y: 0,
+    ts: 0,
+    attachments: ['shot1234567'],
+  };
+  const shotUrl = 'https://marklayer.app/f/shot1234567';
+
+  test('reach a webhook as URLs on the room origin', () => {
+    const shot = notifiableFrom(comment);
+    if (!shot) throw new Error('comment was not notifiable');
+    const rendered = PROVIDERS.webhook.render({
+      event: { type: 'annotations.created', items: [shot] },
+      config: { url: 'https://example.com/hook' },
+      ...args,
+    });
+    expect(JSON.parse(rendered?.body ?? '{}').items[0].attachments).toEqual([shotUrl]);
+  });
+
+  test('are linked from a filed issue', () => {
+    const shot = notifiableFrom(comment);
+    if (!shot) throw new Error('comment was not notifiable');
+    const rendered = PROVIDERS.github.render({
+      event: { type: 'annotation.pushed', items: [shot] },
+      config: configs.github,
+      ...args,
+    });
+    expect(rendered?.body).toContain(shotUrl);
+  });
+});
+
+describe('trello', () => {
+  const body = (b: unknown) => PROVIDERS.trello.parseResult?.(b);
+
+  // The response may omit either link; a card is still created if one is there.
+  test('reads shortUrl, falling back to url, and nothing from a body with neither', () => {
+    expect(body({ shortUrl: 'https://trello.com/c/abc', url: 'https://trello.com/c/abc/1-x' })).toBe(
+      'https://trello.com/c/abc',
+    );
+    expect(body({ url: 'https://trello.com/c/abc/1-x' })).toBe('https://trello.com/c/abc/1-x');
+    expect(body({ id: 'x' })).toBeNull();
+    expect(body(null)).toBeNull();
+  });
+});
+
+describe('zapier', () => {
+  // The allowlist is the only thing separating this row from the open webhook.
+  test('accepts a Zapier catch hook and refuses any other host', () => {
+    expect(validateIntegration({ provider: 'zapier', config: configs.zapier }).ok).toBe(true);
+    expect(validateIntegration({ provider: 'zapier', config: { url: 'https://example.com/hook' } }).ok).toBe(false);
+  });
+});
+
+describe('notion', () => {
+  const render = (pageId: string) =>
+    PROVIDERS.notion.render({
+      event: { type: 'annotation.pushed', items: [item] },
+      config: { token: 'ntn_x', pageId },
+      ...args,
+    });
+  const parent = (pageId: string) => JSON.parse(render(pageId)?.body ?? '{}').parent?.page_id;
+
+  // People paste the page link, not the id; every spelling has to land on the same page.
+  test('takes the page id out of a link, a dashed id or a bare one', () => {
+    const id = '0123456789abcdef0123456789abcdef';
+    expect(parent(`https://www.notion.so/acme/Feedback-${id}`)).toBe(id);
+    expect(parent(`https://www.notion.so/${id}?pvs=4`)).toBe(id);
+    expect(parent('01234567-89ab-cdef-0123-456789abcdef')).toBe(id);
+    expect(render('https://www.notion.so/acme/Feedback')).toBeNull();
+  });
+});
+
+describe('clickup', () => {
+  test('refuses a list id that is not a number, so the path cannot leave /list', () => {
+    const config = { token: 'pk_x', listId: '1/../../team' };
+    expect(validateIntegration({ provider: 'clickup', config }).ok).toBe(false);
   });
 });

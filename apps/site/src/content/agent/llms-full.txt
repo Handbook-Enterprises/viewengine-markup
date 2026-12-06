@@ -39,12 +39,12 @@ Users can pin comments to any spot on the page, with threaded replies, so a conv
 Select real text on the page and write the exact replacement rather than describing it. MarkLayer renders that as a diff, and the same diff travels into the Markdown export and into an AI agent's view of the thread, so the correction is never retyped by hand.
 
 ### Integrations
-Seven destinations, connected from the panel on any share link, five per room. Slack, Microsoft Teams, Discord and a generic JSON webhook post every new batch of annotations automatically. Linear, GitHub and Jira create one issue from one annotation, when a person chooses to file it.
+Eight destinations, connected from the panel on any share link, five per room. Slack, Microsoft Teams, Discord and a generic JSON webhook post every new batch of annotations automatically. Linear, GitHub, Jira and Trello create one issue or card from one annotation, when a person chooses to file it.
 
-All seven are one way out. MarkLayer creates the issue and reads back its URL once so it can show a link; nothing about that ticket's later state comes back, and no destination sends anything in. For the three issue trackers the API token never reaches MarkLayer's server: the room stores only the non-secret fields (repository, project key, team id), and the token stays in the browser of whoever set it up. Chat webhooks are different, because the webhook URL is itself the credential, so it is stored with the room and anyone holding the share link can see its last four characters and remove it.
+All eight are one way out. MarkLayer creates the issue and reads back its URL once so it can show a link; nothing about that ticket's later state comes back, and no destination sends anything in. For the three issue trackers the API token never reaches MarkLayer's server: the room stores only the non-secret fields (repository, project key, team id), and the token stays in the browser of whoever set it up. Chat webhooks are different, because the webhook URL is itself the credential, so it is stored with the room and anyone holding the share link can see its last four characters and remove it.
 
 ### Export
-Two ways out, both from the panel on a share link. Copy or download every comment, reply and highlighted selection as Markdown, carrying statuses, authors, device metadata and suggested edits as fenced diff blocks, which pastes cleanly into a ticket or an AI coding agent. Or export the annotated page as a PNG, which captures the live page with the drawings over it and falls back to the drawings alone if the page refuses capture.
+Two ways out, both from the panel on a share link. Copy or download every comment, reply and highlighted selection as Markdown, carrying statuses, authors, device metadata and suggested edits as fenced diff blocks, which pastes cleanly into a ticket or an AI coding agent. And when the link annotates an uploaded PDF or image, download the file with its annotations flattened onto it: an image comes back as a PNG at its own resolution, a PDF as a PDF of the same pages, each page rasterized with its drawings, highlights, areas and numbered comment pins drawn over it. A webpage has no such download.
 
 ### Multi-page Projects
 One share link can hold a project of up to 50 pages, each with its own annotations, switched through a tab strip at the top of the viewer. Add a page by pasting its URL. The Markdown export covers the whole project in a single document with a section per page.
@@ -74,9 +74,21 @@ browser and puts the same canvas over it, so drawing, comments, areas and highli
 they do on a webpage. Text inside a PDF stays selectable, so a highlight binds to the words rather than
 to a point in space. Every mark records the page it was made on and where it sat on that page — an image
 is simply a document of one page — which is what keeps it in place at any zoom level. The annotations
-belong to the share link rather than to the file, so nothing is written back into it and there is no
-annotated copy to download. An uploaded file is deleted on the same clock as the annotation: 90 days
+belong to the share link rather than to the file, so nothing is written back into the original. For an
+uploaded file, the panel's menu offers an annotated copy: an image as a PNG at its native resolution, a
+PDF as a PDF whose pages carry the marks, flattened as images, so its text is no longer selectable. An uploaded file is deleted on the same clock as the annotation: 90 days
 after the link was last opened.
+
+### HTML files, zips and Claude artifacts
+A page that is not deployed anywhere can be uploaded and reviewed live. A single HTML file goes up as it is, up
+to 5MB. A page that loads its own CSS, scripts, images, fonts or other pages goes up as a zip, up to 10MB, and
+is unpacked into at most 200 files and 20MB. Every file is served at its own path, so relative URLs resolve as
+they did on disk, and a link from one of the zip's pages to another opens it in the same review. The entry page
+is index.html at the top of the zip, then the only page at the top, then the shallowest index.html, then the
+only page anywhere. Scripts run, and every tool works, the inspector and measure included, because an HTML
+upload has real elements. There is no annotated-file download for it. A claude.ai artifact link cannot be
+opened, because Claude's pages need a sign-in; export the artifact as standalone HTML or a zip and upload that.
+Guide: https://marklayer.app/guides/how-to-annotate-an-html-file
 
 ### No Sign-up Required
 There is no registration, no email verification, and no onboarding flow. Users install the extension and start annotating immediately.
@@ -107,17 +119,17 @@ section on what MarkLayer does worse: https://marklayer.app/guides/website-feedb
 | **Hypothesis** | Quoted by sales; no published figure | **Yes** | Extension, or a bookmarklet | Not published |
 | **Webvizio** | $8/month, 2 users | No | Only for password-protected pages | Not published |
 | **Ybug** | EUR 13/month (EUR 10 billed annually) | No | Optional; widget is the default | Not published |
-| **BugSmash** | $14/month | No | No | Anonymous links deleted at expiry |
 | **Jam** | $14 per creator/month, billed yearly | Not published | Yes, to capture | Auto-deletion is Enterprise-only |
 | **Huddlekit** | $16/month, billed yearly | No | No | While the workspace exists |
 | **Ruttl** | $18 per user/month | No (guest gives a name) | Not published | "As long as we have your consent" |
+| **BugSmash** | $19/month billed yearly ($25 monthly) | No | No | Anonymous links deleted at expiry |
 | **Superflow** | $24 per seat/month, billed yearly | **Paid tiers only** | Not published | While the account exists |
 | **Pastel** | $29/month annually ($35 monthly) | No | No | At least one year |
-| **Userback** | $29/month annually ($39 monthly) | No | Optional | 7-day window on the free plan |
 | **Volley** | $29/month annually ($49 monthly) | No | No; guests use a link | Not published |
+| **Userback** | $39/month annually ($49 monthly) | No | Optional | 7-day window on the free plan |
 | **Marker.io** | $39/month annually ($59 monthly) | No | No; widget on your site | Not published |
 | **Feedbucket** | $39/month annually ($49 monthly) | No | No; one line of JavaScript | Not published |
-| **PageProofer** | $39/month, 5 users | Guest feedback is Team and up | Not published | Delete on request, within 30 days |
+| **PageProofer** | $39/month, 5 users | Guest feedback on every plan | Not published | Delete on request, within 30 days |
 | **BugHerd** | $42/month annually ($50 monthly), 5 members | Not published | No, with the JavaScript snippet | Not published |
 | **Usersnap** | $49/month annually ($59 monthly) | No | Optional | Idle free accounts off after 90 days |
 | **Atarim** | $67/month | No | No | Not published |
@@ -131,22 +143,23 @@ costs more than a $50 flat plan once you pass three people.
 
 ### What an AI coding agent gets, tool by tool
 
-Five tools in this category ship an MCP server. They differ on whether the agent can only read the
-feedback or can work it. Verified against each vendor's published documentation, August 2026:
+Six tools in this category ship an MCP server, and all but Usersnap now let the agent change the
+feedback as well as read it. Verified against each vendor's published documentation, 27 November 2026:
 https://marklayer.app/guides/bug-report-mcp-servers
 
 | Tool | Agent can read | Agent can act | Price floor |
 | --- | --- | --- | --- |
-| **MarkLayer** | Annotations with CSS selector, text fingerprint, computed styles, detected React/Vue/Svelte component, thread history | Watch live, acknowledge, resolve, dismiss, reply | Free |
-| **Marker.io** | Reports with screenshots, console logs, network requests, browser/OS | Read and draft only; cannot resolve or reply | $59/mo ($39 annual) |
-| **BugHerd** | Task details with screenshots, CSS selectors, browser/OS, severity | List, create, update tasks (beta) | $50/mo (5 members) |
-| **Jam.dev** | A pasted Jam link: console, network, user actions, video transcript | Nothing; one-way handoff | Free tier |
-| **Usersnap** | Collected feedback via hosted MCP (OAuth) | Query feedback, create opportunities | ~EUR 39/mo |
+| **MarkLayer** | Annotations with CSS selector, text fingerprint, computed styles, detected React/Vue/Svelte component, thread history, and the page itself | Watch live, acknowledge, resolve, dismiss, reply, leave its own comments, suggest text edits | Free |
+| **Marker.io** | Issues with screenshots, attachments, console logs, network requests | Update status, priority, type and assignee; post comments | $59/mo ($39 annual); logs need Team at $199 |
+| **BugHerd** | Tasks with the client's comment, screenshot or recording, page URL, browser and OS | Create and update tasks, add comments (beta) | $50/mo (5 members) |
+| **Jam.dev** | A Jam's console logs, network requests, user events, video transcript and frames | Comment, organise Jams and folders, create Recording Links | Free tier |
+| **Pastel** | Canvases, comments, comment screenshots and attachments | Reply, resolve or change status, assign, create canvases | Free plan (1 canvas); plan for MCP not stated |
+| **Usersnap** | Collected feedback via hosted MCP (OAuth), in public beta | Create opportunities and link feedback to them; cannot edit or delete feedback | EUR 49/mo |
 
-MarkLayer is the only one with a live two-way loop: the agent is a participant in the room, and human
-oversight happens on the annotations themselves as statuses flip from open to in progress to resolved.
-Marker.io documents that it deliberately stops short of resolving or replying. Jam's model is a link you
-paste, after which the agent works alone.
+MarkLayer is the only free one with no sign-in: the server is the share link, scoped to that one page.
+The agent is a participant in the room, and human oversight happens on the annotations themselves as
+statuses flip from open to in progress to resolved. Marker.io, BugHerd, Pastel and Usersnap each run one
+hosted server for the whole workspace, and the agent signs in with OAuth as a user.
 
 Marker.io and Jam attach runtime evidence (console errors, network traces). MarkLayer attaches
 code-location evidence: the selector, the computed styles, and the framework component behind the
@@ -161,21 +174,27 @@ not close when the ticket closes. Those two gaps are what the $39-79 tier is pri
 switch off on a PDF or an image, and for the same reason: the element inspector, measure and multi-select
 all read the page's HTML, and a file has none, so pointing at it returns the whole page rather than a
 heading or a button. A scanned PDF with no text layer, and any image, takes drawing and comments but not
-text highlights, because there are no words to attach one to. Both surfaces are desktop only today, and a
-phone is told so rather than shown a broken toolbar. Without an account there is no list of past links,
+text highlights, because there are no words to attach one to. Drawing and the inspector need a desktop; a phone opens any share link
+read-first, with the comment threads in a sheet and tappable pins on the page, and can leave a comment. Without an account there is no list of past links,
 because there is nothing to look them up against. If a comment has to stay in step with a ticket in an
 existing tracker, BugHerd, Marker.io or Usersnap are the honest recommendation. MarkLayer is the visual
 feedback layer in front of one, not a project management system.
 
 ## AI Coding Agent Integration (MCP)
 
-MarkLayer ships an MCP (Model Context Protocol) server, marklayer-mcp, that bridges visual feedback to AI coding agents. When a designer or PM annotates a page, the agent receives the comments as a structured work queue: it can acknowledge each item, post replies, resolve with a summary, or dismiss with a reason. Status updates appear live to the human in their browser.
+Every MarkLayer share link is an MCP (Model Context Protocol) server that bridges visual feedback to AI coding agents. When a designer or PM annotates a page, the agent receives the comments as a structured work queue: it can acknowledge each item, post replies, resolve with a summary, or dismiss with a reason. Status updates appear live to the human in their browser.
 
-Install in Claude Code:
+Every share link is itself a remote MCP server (Streamable HTTP) at the link plus /mcp, so connecting needs nothing installed:
+
+    claude mcp add --transport http marklayer https://marklayer.app/s/abc123/mcp
+
+Add ?agent=<name> to that URL to set the name the humans see on the agent's work (default: agent). The endpoint is bound to its room, so it serves every tool below except marklayer_connect_room.
+
+For clients that only run local servers, install the stdio package in Claude Code:
 
     claude mcp add marklayer -- npx -y marklayer-mcp
 
-Pre-connect to a specific room:
+Pre-connect it to a specific room:
 
     claude mcp add marklayer -- npx -y marklayer-mcp --room https://marklayer.app/s/abc123
 
@@ -287,7 +306,7 @@ To create N share links for N URLs, loop the POST. There is no batch endpoint an
 - **Database:** Cloudflare D1 (SQLite)
 - **Real-time:** WebSockets via Cloudflare Durable Objects
 - **Storage:** Cloudflare R2 for OG images
-- **Agent bridge:** MCP server (marklayer-mcp) for AI coding agent integration
+- **Agent bridge:** a remote MCP server at every share link's /mcp address, plus the marklayer-mcp stdio package
 - **Build:** Bun workspaces, Turborepo, Vite
 
 ## How It Works
@@ -338,7 +357,7 @@ Q: What is the inspector tool?
 A: Point at any element on a page and MarkLayer captures its CSS selector, computed dimensions, and a markdown block formatted for AI coding agents. Paste the prompt into Claude Code or another agent and it has the context needed to make the edit.
 
 Q: Can I hand annotations to an AI coding agent?
-A: Yes. MarkLayer publishes an MCP server (marklayer-mcp on npm) that connects to a share link and exposes annotations as a structured work queue. Agents like Claude Code can watch for new comments and acknowledge, resolve, dismiss, or reply.
+A: Yes. Every share link is also a remote MCP server at its own /mcp address, and the same tools ship on npm as marklayer-mcp. Either one exposes the link's annotations as a structured work queue. Agents like Claude Code can watch for new comments and acknowledge, resolve, dismiss, or reply.
 
 Q: Can an AI assistant create MarkLayer share links for me programmatically (e.g. one link per page in a list of 10 URLs)?
 A: Yes. There is a public, unauthenticated POST endpoint at https://marklayer.app/api/{id}. Hand the user's LLM a list of URLs and it can loop a POST per URL with a fresh id each time, then return one https://marklayer.app/s/{id} share link per page. See the "Programmatic Link Creation" section above for the full request body, examples in curl/JS/Python, and notes on id strength and TTL.

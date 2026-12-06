@@ -1,16 +1,16 @@
 ---
 order: 11
 title: "Free Loom Alternative: 4 Options, Including Skipping Video"
-description: "Loom's free plan caps at 25 videos and 5-minute recordings; Business is $18 per user per month. Sometimes the fix is a cheaper recorder, sometimes it is not recording at all."
+description: "Loom's free plan caps at 25 videos and 5-minute recordings; Business is $18 per user per month. Sometimes the fix is a cheaper recorder, sometimes no recording."
 target: "Loom"
 homepage: "https://www.loom.com"
 bottomLine: "If you need voice, motion, or a face on camera, pick Tella or Vidyard and keep recording. If most of your Looms are really one screen with an arrow on it, MarkLayer replaces those for free, and the recipient reads it in seconds instead of scrubbing a two-minute video."
 hubBlurb: "Free plan stops at 25 videos and 5-minute recordings. Half of those videos did not need to be videos."
 published: 2026-08-15
-modified: 2026-09-14
+modified: 2026-10-21
 options:
   - name: "MarkLayer"
-    url: "/"
+    self: true
     pitch: "Free and open source, and a different shape entirely: instead of recording the page, you annotate it live. Draw arrows, highlight regions, and pin comments directly on a real URL, then share the link so the recipient opens it in any browser and sees exactly what you meant in seconds. Replies thread right on the page itself, and when more than one person is looking at once, cursors move in real time instead of everyone recording their own separate video."
     bestFor: "The Looms that are really one screen and two sentences: a layout bug, a copy change, a design note."
   - name: "Tella"

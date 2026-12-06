@@ -1,26 +1,27 @@
 ---
 order: 10
 title: "Send Website Feedback to Jira, Linear, Slack or GitHub"
-description: "MarkLayer posts annotations automatically to Slack, Teams, Discord and a webhook, and can file any single one as a Jira, Linear or GitHub issue. What arrives where, where the tokens live, and the one-way limit worth knowing before you rely on it."
+description: "MarkLayer posts annotations to Slack, Teams, Discord and a webhook, and files any one as a Jira, Linear or GitHub issue or Trello card. Plus the one-way limit."
 h1: "Sending MarkLayer annotations to Jira, Linear, Slack and more"
-intro: "MarkLayer can send annotations to seven places: Slack, Microsoft Teams, Discord, a generic webhook, Linear, GitHub and Jira. The four chat destinations post automatically as feedback arrives. The three issue trackers wait for you to pick one annotation and file it. Nothing about a filed issue's later status flows back into MarkLayer, in either direction."
-bottomLine: "Slack, Teams, Discord and a generic webhook post automatically, every new batch of annotations going out with no one touching a button. Linear, GitHub and Jira are manual: pick one annotation, file it as a single issue, and MarkLayer hands you the link. All seven connections are one-way. A comment marked resolved in MarkLayer and a ticket marked closed in Jira are two separate facts kept by two separate systems, and nothing keeps them in sync."
+nav: "Send to Jira, Linear, Slack"
+intro: "MarkLayer can send annotations to eight places: Slack, Microsoft Teams, Discord, a generic webhook, Linear, GitHub, Jira and Trello. The four chat destinations post automatically as feedback arrives. The four issue trackers wait for you to pick one annotation and file it. Nothing about a filed issue's later status flows back into MarkLayer, in either direction."
+bottomLine: "Slack, Teams, Discord and a generic webhook post automatically, every new batch of annotations going out with no one touching a button. Linear, GitHub, Jira and Trello are manual: pick one annotation, file it as a single issue or card, and MarkLayer hands you the link. All eight connections are one-way. A comment marked resolved in MarkLayer and a ticket marked closed in Jira are two separate facts kept by two separate systems, and nothing keeps them in sync."
 published: 2026-09-17
-modified: 2026-09-17
+modified: 2026-10-21
 faq:
   - q: "Which tools can MarkLayer send annotations to?"
-    a: "Seven. Four are chat destinations that post automatically: Slack, Microsoft Teams, Discord and a generic webhook. Three are issue trackers you file into by hand, one annotation at a time: Linear, GitHub and Jira. A room can have up to five of these seven connected at once, in any mix. There is no MarkLayer account needed to set any of them up; the connection is stored on the room itself, in the panel on the right of any share link."
-  - q: "Does MarkLayer sync with Jira, Linear or GitHub after I file an issue?"
+    a: "Eight. Four are chat destinations that post automatically: Slack, Microsoft Teams, Discord and a generic webhook. Four are issue trackers you file into by hand, one annotation at a time: Linear, GitHub, Jira and Trello. A room can have up to five of these eight connected at once, in any mix. There is no MarkLayer account needed to set any of them up; the connection is stored on the room itself, in the panel on the right of any share link."
+  - q: "Does MarkLayer sync with Jira, Linear, GitHub or Trello after I file an issue?"
     a: "No. Filing creates one issue and MarkLayer reads its URL back exactly once, to show you a link to what it made. After that the two systems have no connection. If someone closes the Jira ticket, reassigns the Linear issue or comments on the GitHub issue, MarkLayer never finds out and the annotation's own status does not change. If you need a comment's status to track a ticket's status, this is not that tool; see BugHerd or Marker.io instead."
-  - q: "Where does MarkLayer store my Jira, Linear or GitHub API token?"
-    a: "It doesn't. For those three trackers the token stays in the browser of whoever connected them and is sent straight to Linear, GitHub or Jira at the moment an issue is filed. The room only keeps the non-secret parts: the repository name, the project key, the team id, the issue type. Chat webhooks work differently, because the webhook URL itself is the credential. That URL is stored with the room, and anyone holding the share link can see its last four characters and remove it."
+  - q: "Where does MarkLayer store my Jira, Linear, GitHub or Trello API token?"
+    a: "It doesn't. For those four trackers the token stays in the browser of whoever connected them and is sent straight to Linear, GitHub, Jira or Trello at the moment an issue is filed. The room only keeps the non-secret parts: the repository name, the project key, the team id, the list id, the issue type. Chat webhooks work differently, because the webhook URL itself is the credential. That URL is stored with the room, and anyone holding the share link can see its last four characters and remove it."
   - q: "What does MarkLayer post to Slack, Teams or Discord automatically?"
     a: "One message per new batch of annotations, headed 'N new annotations', with up to eight lines underneath. Each line names the author, the kind of mark, a priority tag, and the annotation's text cut to 300 characters. Two links follow: one to the live page being annotated, one to the MarkLayer room. No screenshot is attached and no CSS selector is included; the message is text only. Discord trims the whole thing to 2,000 characters, adding '...and N more' if it runs long."
   - q: "How many destinations can one MarkLayer room have connected?"
-    a: "Five, out of the seven available, in whatever combination you want: three chat channels and two trackers, one of each and a webhook, five chat destinations, and so on. There's no ranking among them; all five fire on their own terms, chat ones automatically and tracker ones only when someone files into them by hand. Removing one frees a slot immediately, so the five is a live count, not a lifetime cap."
+    a: "Five, out of the eight available, in whatever combination you want: three chat channels and two trackers, one of each and a webhook, five chat destinations, and so on. There's no ranking among them; all five fire on their own terms, chat ones automatically and tracker ones only when someone files into them by hand. Removing one frees a slot immediately, so the five is a live count, not a lifetime cap."
   - q: "What happens if a Slack or Discord post fails to send?"
     a: "It fails quietly. MarkLayer counts the failure internally but does not surface it to anyone in the room, so a dead webhook can sit silent for a while before someone notices feedback stopped arriving in the channel. That is different from filing an issue, where the person clicking gets told exactly why it failed. If a chat integration goes quiet, check the webhook still exists at the other end; MarkLayer will not tell you it broke."
-  - q: "What happens if filing a Jira, Linear or GitHub issue fails?"
+  - q: "What happens if filing a Jira, Linear, GitHub issue or Trello card fails?"
     a: "The person who clicked sees a specific reason. Common ones are a bad or expired token, a project or repository that no longer exists, or the destination rate-limiting the request. Nothing silent happens here, because a manual file is a single deliberate action, not a background job. Outbound requests to any destination time out after five seconds, never follow a redirect, and are refused outright if they resolve to a private or loopback address."
   - q: "Should I use MarkLayer's integrations instead of a bug tracker?"
     a: "Use them alongside one, not instead of one. MarkLayer is a fast way to get a specific comment in front of a team, in the exact format that channel or tracker already expects, without anyone copying and pasting a screenshot. It was never built to keep an issue's lifecycle in sync, and it doesn't try to. If a project genuinely needs two-way status, assignment and comment sync, BugHerd and Marker.io are both built for exactly that; MarkLayer isn't a replacement for either."
@@ -28,7 +29,7 @@ faq:
 
 ## Which tools can MarkLayer send annotations to?
 
-Seven, and they split into two kinds that behave nothing alike.
+Eight, and they split into two kinds that behave nothing alike.
 
 | Destination | Trigger | What arrives |
 | --- | --- | --- |
@@ -39,10 +40,11 @@ Seven, and they split into two kinds that behave nothing alike.
 | Linear | Manual | One annotation, filed as one Linear issue |
 | GitHub | Manual | One annotation, filed as one GitHub issue |
 | Jira | Manual | One annotation, filed as one Jira issue |
+| Trello | Manual | One annotation, filed as one Trello card |
 
 Chat destinations don't wait for anyone. The moment a new annotation lands in the room, it goes out on its own. Issue trackers do the opposite: nothing is filed until a person opens the room's panel, picks one specific annotation, and files it, which is what stops a busy review from quietly generating forty tickets nobody asked for.
 
-A room can hold five of these seven connected at once, in whatever mix makes sense: two chat channels and a tracker, all four chat destinations, five trackers if somehow you needed that. No account is required for any of it. Every field lives in the panel on the right of any share link, and setup takes about a minute per destination.
+A room can hold five of these eight connected at once, in whatever mix makes sense: two chat channels and a tracker, all four chat destinations, five trackers if somehow you needed that. No account is required for any of it. Every field lives in the panel on the right of any share link, and setup takes about a minute per destination.
 
 ## What the automatic chat message actually contains
 
@@ -78,7 +80,7 @@ The webhook destination is the one worth a second look if a team wants to route 
 
 Point that endpoint at anything that can read JSON over HTTP, and the rest of the pipeline is identical to Slack or Discord: it fires the moment new work lands, with no polling and nothing to trigger by hand.
 
-## Filing an annotation as a Jira, Linear or GitHub issue
+## Filing an annotation as a Jira, Linear, GitHub issue or Trello card
 
 This is a deliberate action, not a feed. Open the panel on a share link, connect the tracker once, then go to any single annotation and choose to file it. MarkLayer creates exactly one issue and hands back a link to it. That's the entire interaction; nothing else in the room changes, and no other annotation is touched.
 
@@ -91,18 +93,19 @@ Each tracker asks for its own set of fields before it will accept a filed issue.
 | Linear | API key, Team ID |
 | GitHub | Access token (fine-grained, Issues write), Repository (owner/name) |
 | Jira | Site, Account email, API token, Project key, Issue type |
+| Trello | API key, Token, List ID (add .json to a board URL to find it) |
 
 GitHub's token needs to be fine-grained and scoped to Issues write access on the target repository specifically; a token with no repository access, or read-only Issues access, will connect but fail the moment someone tries to file. Jira asks for the most fields of the three because a Jira issue needs a project and an issue type decided up front, where Linear and GitHub both infer a sensible default.
 
 ## Where are the API tokens stored?
 
-Nowhere on MarkLayer's server, for the three issue trackers. The token you paste in for Linear, GitHub or Jira stays in the browser of whoever set the connection up, and it's sent directly to that tracker's API at the moment an issue is filed. The room itself only stores the parts that aren't secrets: the repository name, the project key, the team id, the chosen issue type. Anyone else looking at that room's settings sees the destination is connected, but never sees a credential that could file on their behalf from a different browser.
+Nowhere on MarkLayer's server, for the four issue trackers. The token you paste in for Linear, GitHub, Jira or Trello stays in the browser of whoever set the connection up, and it's sent directly to that tracker's API at the moment an issue is filed. The room itself only stores the parts that aren't secrets: the repository name, the project key, the team id, the list id, the chosen issue type. Anyone else looking at that room's settings sees the destination is connected, but never sees a credential that could file on their behalf from a different browser.
 
 Chat webhooks are the one place this differs, and it's worth saying plainly rather than glossing over. A Slack or Discord webhook URL is itself the credential; there's no separate token to keep apart from it. That URL has to be stored with the room for the automatic posting to keep working, which means anyone holding the share link can see the last four characters of it and can remove the connection outright. It's a smaller blast radius than a full API key (a webhook URL only lets someone post to one channel, nothing else), but it is stored, and a room shared too widely is a room where that webhook can be pulled by someone who shouldn't have the ability to.
 
 ## Does it sync back?
 
-No, and this is the single most important thing to understand before building a workflow around any of the seven. Every connection here is one-way, out of MarkLayer, with no return path.
+No, and this is the single most important thing to understand before building a workflow around any of the eight. Every connection here is one-way, out of MarkLayer, with no return path.
 
 For chat destinations there was never a return path to begin with; a Slack message doesn't get edited by anything happening later in the room. For issue trackers, the one moment MarkLayer looks back at the destination at all is right after filing, when it reads the new issue's URL once so it can show you a working link. Past that single read, MarkLayer has no idea what happens to the ticket. Someone can close it, reassign it, comment fifty times, or delete the whole project, and the annotation sitting in MarkLayer keeps whatever status it had before any of that happened.
 
@@ -116,11 +119,11 @@ An automatic chat post that fails, because the webhook was deleted, the channel 
 
 Filing an issue is the opposite. It's a single click by a single person, so that person gets a specific reason the moment it fails: an expired or wrong token, a project or repository that no longer exists, or the destination itself rate-limiting the request. There's no ambiguity to sit with, because someone is watching the exact moment it happens.
 
-Underneath both paths, every outbound request MarkLayer makes to any of the seven destinations times out after five seconds and never follows a redirect. Requests that would resolve to a private or loopback address are refused before they're sent, the same guard that keeps the page proxy itself from being pointed at internal infrastructure.
+Underneath both paths, every outbound request MarkLayer makes to any of the eight destinations times out after five seconds and never follows a redirect. Requests that would resolve to a private or loopback address are refused before they're sent, the same guard that keeps the page proxy itself from being pointed at internal infrastructure.
 
 ## What this does not do
 
-Say it plainly: this is not a bug tracker, and it doesn't pretend to be one going into any of the seven destinations above. Nothing syncs back, ever, from any of them. Chat messages carry text only, no screenshot and no CSS selector, so a teammate reading Slack still has to open the room to see the mark itself. Filing an issue makes exactly one issue per click; there's no bulk export of forty annotations into forty tickets, and there's no editing an already-filed issue from inside MarkLayer afterward.
+Say it plainly: this is not a bug tracker, and it doesn't pretend to be one going into any of the eight destinations above. Nothing syncs back, ever, from any of them. Chat messages carry text only, no screenshot and no CSS selector, so a teammate reading Slack still has to open the room to see the mark itself. Filing an issue makes exactly one issue per click; there's no bulk export of forty annotations into forty tickets, and there's no editing an already-filed issue from inside MarkLayer afterward.
 
 If the actual need is a ticket whose status, assignee and comments stay live and current with the work being done on it, buy a real tracker built for that loop. [BugHerd](/vs/bugherd) and [Marker.io](/vs/marker-io) both keep that connection alive in a way MarkLayer deliberately does not attempt. MarkLayer's honest place in that stack is the fast, free layer in front of it: the tool that gets a specific comment onto a live webpage and into the right channel in under a minute, not the system of record for what happens to it next.
 

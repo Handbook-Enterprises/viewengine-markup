@@ -1,12 +1,13 @@
 ---
 order: 4
 title: "How to Annotate an Image or Screenshot Free, No Account"
-description: "Draw on a screenshot, a mockup or a photo and actually get comments back. The free built-in tools on Windows and macOS, where they stop, and how to share an image people can reply on."
+description: "Draw on a screenshot, mockup or photo and get comments back. The free built-in tools on Windows and macOS, where they stop, and how to share one for replies."
 h1: "How to annotate an image or screenshot"
+nav: "Annotate an image"
 intro: "An arrow on a screenshot is the fastest feedback there is, and every operating system draws one for free. What none of them carry is the reply. The annotated PNG lands in a chat, someone answers three messages later, and by the second round nobody can tell which version of the image the comment belongs to. Here are the free ways to mark up an image, and what to do when the image needs a thread attached to it."
 bottomLine: "For one arrow on a screenshot, use what took the screenshot: Snipping Tool on Windows, Markup on a Mac or an iPhone. Free, no account, and the marks save into the file. For an image several people have to discuss, a mockup, a chart, a bug screenshot, a proof, the file is the wrong container, because a PNG cannot hold a reply. Upload the image behind a link with an annotation layer instead, so every comment and its answer stay pinned to the pixel they are about."
 published: 2026-09-17
-modified: 2026-09-17
+modified: 2026-10-21
 faq:
   - q: "How do I annotate a screenshot for free?"
     a: "With the tool that took it. On Windows, Snipping Tool opens the capture straight into a pen, highlighter, shapes and a text tool. On a Mac, click the screenshot thumbnail before it fades, or open the file in Preview and use the Markup toolbar. On an iPhone or iPad, tap the screenshot preview and Markup opens on it. All three are free and none asks for an account."
@@ -17,7 +18,7 @@ faq:
   - q: "Can I annotate a design mockup or a Figma export?"
     a: "Yes. Export the frame as a PNG or a PDF and open it like any other image. For a mockup that has not shipped, Figma's own commenting is the better fit, because it understands frames and prototype flows and the export does not. The export route is for getting a quick pass from someone who has no Figma account."
   - q: "Can I download the annotated image afterwards?"
-    a: "Not from MarkLayer. The marks are a layer over the image, held in the share link, and nothing is written back into the file, so there is no annotated copy to save. If you need one flattened PNG to attach somewhere, mark it up in Snipping Tool or Preview instead, since both save into the file."
+    a: "Yes, if you uploaded it. The marks stay a layer in the share link and nothing is written back into the original, but the menu in the annotations panel has Download annotated file, which saves a PNG at the image's own resolution with the drawings, areas and numbered comment pins flattened onto it. An image pasted as a link has no such download."
   - q: "Does text highlighting work on an image?"
     a: "No. A highlight binds to selectable text and an image has none, even when there are words visible in it. Drawing, arrows, shapes, area captures and pinned comments all work; text highlighting is the one tool with nothing to attach to. On a PDF that has a real text layer it does work."
   - q: "Is the image resized when I open it?"

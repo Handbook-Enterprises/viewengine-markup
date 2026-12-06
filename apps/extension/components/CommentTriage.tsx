@@ -1,13 +1,18 @@
 import { Menu } from '@base-ui/react/menu';
-import { type CommentStatus, cn, commentStatusSchema } from '@marklayer/types';
+import { type CommentStatus, commentStatusSchema } from '@marklayer/types/ops';
+import { cn } from '@marklayer/ui/cn';
 import { Check, ChevronDown, CircleUserRound } from 'lucide-preact';
 import type { ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
+import { useCardHold } from '../lib/card-hold';
 import { geist } from '../lib/geist';
 import { glass } from '../lib/glass';
+import { localUser } from '../lib/identity';
+import { setOpAssignee, setOpStatus } from '../lib/ops';
 import { portalContainer } from '../lib/portal';
+import { peers } from '../lib/presence';
+import { canTriage } from '../lib/session-rights';
 import { stableComputed } from '../lib/stable';
-import { localUser, peers, STATUS_COLORS, STATUS_LABELS, setOpAssignee, setOpStatus } from '../lib/state';
+import { STATUS_COLORS, STATUS_LABELS } from '../lib/status-ui';
 
 const STATUS_ORDER = commentStatusSchema.options;
 
@@ -31,13 +36,15 @@ const peerRoster = stableComputed({
   },
 });
 
+/* The value is the control: no box at rest, a tonal fill on hover. The negative
+   margin keeps the chevron on the card's gutter while the fill grows outward. */
 const triggerCls = cn(
-  'w-full flex items-center gap-1.5 px-2 py-1.5 rounded-lg cursor-pointer select-none',
-  'border border-(--ds-gray-alpha-400) bg-(--ds-gray-alpha-100)',
+  'min-w-0 max-w-[60%] inline-flex items-center gap-1.5 h-7 px-2 -mr-2 rounded-md cursor-pointer select-none',
+  'appearance-none border-none bg-transparent outline-none',
   'text-meta font-medium text-(--ds-gray-1000)',
-  'hover:bg-(--ds-gray-alpha-100) hover:text-(--ds-gray-1000)',
-  'data-popup-open:bg-(--ds-gray-alpha-100) data-popup-open:text-(--ds-gray-1000)',
-  'transition-[background-color,color] duration-150',
+  'hover:bg-(--ds-gray-alpha-100) data-popup-open:bg-(--ds-gray-alpha-100)',
+  'focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-(--ds-focus-color)',
+  'transition-[background-color] duration-150 ease-out',
 );
 
 const itemCls = cn(
@@ -48,27 +55,18 @@ const itemCls = cn(
   'data-checked:text-(--ds-gray-1000)',
 );
 
-function TriageMenu({
-  trigger,
-  children,
-  onOpenChange,
-}: {
-  trigger: ComponentChildren;
-  children: ComponentChildren;
-  /** Only a pin needs this — it holds its hover card open while the menu is out.
-   *  The annotation panel has nothing to latch, so it passes nothing. */
-  onOpenChange?: (open: boolean) => void;
-}) {
+function TriageMenu({ trigger, children }: { trigger: ComponentChildren; children: ComponentChildren }) {
+  const hold = useCardHold();
   return (
-    <Menu.Root onOpenChange={onOpenChange}>
+    <Menu.Root onOpenChange={hold}>
       <Menu.Trigger className={triggerCls} onClick={(e: MouseEvent) => e.stopPropagation()}>
         {trigger}
-        <ChevronDown size={12} class="text-(--ds-gray-900) shrink-0 ml-auto" aria-hidden="true" />
+        <ChevronDown size={12} class="text-(--ds-gray-900) shrink-0" aria-hidden="true" />
       </Menu.Trigger>
       <Menu.Portal container={portalContainer.value ?? undefined}>
         <Menu.Positioner
           side="bottom"
-          align="start"
+          align="end"
           sideOffset={4}
           collisionPadding={6}
           className="z-2147483647 outline-none"
@@ -82,7 +80,7 @@ function TriageMenu({
   );
 }
 
-function CheckMark() {
+export function CheckMark() {
   return (
     <Menu.RadioItemIndicator className="shrink-0 inline-flex text-(--ds-gray-900) ml-auto">
       <Check size={12} strokeWidth={2.5} aria-hidden="true" />
@@ -91,18 +89,9 @@ function CheckMark() {
 }
 
 /** Status dropdown for a comment card — colored dot + label, one radio item per status. */
-function StatusPicker({
-  opId,
-  status,
-  onOpenChange,
-}: {
-  opId: string;
-  status: CommentStatus;
-  onOpenChange?: (open: boolean) => void;
-}) {
+function StatusPicker({ opId, status }: { opId: string; status: CommentStatus }) {
   return (
     <TriageMenu
-      onOpenChange={onOpenChange}
       trigger={
         <>
           <span class="w-2 h-2 rounded-full shrink-0" style={{ background: STATUS_COLORS[status] }} />
@@ -142,22 +131,13 @@ function InitialAvatar({ name, color }: { name: string; color: string }) {
 }
 
 /** Assignee dropdown — you, everyone in the room, plus the current assignee if they left. */
-function AssigneePicker({
-  opId,
-  assignee,
-  onOpenChange,
-}: {
-  opId: string;
-  assignee: string | null;
-  onOpenChange?: (open: boolean) => void;
-}) {
+function AssigneePicker({ opId, assignee }: { opId: string; assignee: string | null }) {
   const options = new Map<string, string>([[localUser.name, localUser.color]]);
   for (const [name, c] of peerRoster.value) if (!options.has(name)) options.set(name, c);
   if (assignee && !options.has(assignee)) options.set(assignee, OFFLINE_COLOR);
 
   return (
     <TriageMenu
-      onOpenChange={onOpenChange}
       trigger={
         assignee ? (
           <>
@@ -193,51 +173,32 @@ function AssigneePicker({
   );
 }
 
-const triageLabelCls = 'text-meta text-(--ds-gray-900) font-medium';
+const rowCls = 'flex items-center justify-between gap-3 h-8';
+const triageLabelCls = 'text-meta text-(--ds-gray-900) font-medium shrink-0';
 
-/**
- * A triage dropdown portals outside the pin, so the pointer leaving for the menu
- * would drop `:hover` and dismiss the card. Both comment pins hold the card open
- * while a menu is — the latch and its three class fragments live here, next to
- * the section that causes the problem, rather than being pasted into each pin.
- */
-export function useTriageHold() {
-  const [open, setOpen] = useState(false);
-  return {
-    onOpenChange: setOpen,
-    /** Keep the pin above its neighbours while a menu is out. */
-    rootCls: open && 'z-50',
-    /** The card is pointer-transparent until hovered; a live menu counts as hovered. */
-    wrapCls: open && 'pointer-events-auto',
-    /** Hold the card at its hovered transform instead of letting it animate away. */
-    cardCls: open && 'opacity-100 scale-100 translate-x-0',
-  };
-}
-
-/** The Status + Assignee grid shared by both comment cards. */
+/** Status and Assignee as property rows, label left and value right, shared by every comment card. */
 export function TriageSection({
   opId,
   status,
   assignee,
-  onOpenChange,
   class: cls,
 }: {
   opId: string;
   status: CommentStatus;
   assignee: string | null;
-  onOpenChange?: (open: boolean) => void;
   /** The pins keep the grid tight inside a hover card; the panel gives it room. */
   class?: string;
 }) {
+  if (!canTriage()) return null;
   return (
-    <div class={cn('px-3.5 py-2.5 grid grid-cols-2 gap-2', cls)}>
-      <div class="flex flex-col gap-1">
+    <div class={cn('px-3.5 py-1.5', cls)}>
+      <div class={rowCls}>
         <span class={triageLabelCls}>Status</span>
-        <StatusPicker opId={opId} status={status} onOpenChange={onOpenChange} />
+        <StatusPicker opId={opId} status={status} />
       </div>
-      <div class="flex flex-col gap-1">
+      <div class={rowCls}>
         <span class={triageLabelCls}>Assignee</span>
-        <AssigneePicker opId={opId} assignee={assignee} onOpenChange={onOpenChange} />
+        <AssigneePicker opId={opId} assignee={assignee} />
       </div>
     </div>
   );

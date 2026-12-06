@@ -19,12 +19,12 @@
     // "none": an unmatched path still falls through to the Worker, which is
     // what keeps the `proxy.all('*')` catch-all reachable.
     "not_found_handling": "none",
-    // Only the dynamic surface runs the Worker first. Everything else — the 37
-    // prerendered marketing pages from apps/site, plus the SPA bundle — is
+    // Only the dynamic surface and the marketing pages (for Markdown negotiation)
+    // run the Worker first. Everything else — the SPA bundle, fonts, images — is
     // served straight from the asset layer without a Worker invocation.
     //
-    // This list is load-bearing: `true` would send /vs/* through Hono, where
-    // the proxy catch-all would try to fetch them as remote URLs.
+    // This list is load-bearing: `true` would send every asset through Hono, where
+    // anything without a route falls into the proxy catch-all as a remote URL.
     "run_worker_first": [
       "/", // SPA shell, plus `Accept: text/markdown` negotiation and Link headers
       "/s/*", // shared annotation pages (injects dynamic OG tags)
@@ -34,19 +34,41 @@
       "/api/*",
       "/proxy",
       "/px/*",
+      "/_r/*", // first-party PostHog relay (src/posthog-relay.ts)
       "/robots.txt",
       "/llms.txt",
       "/llms-full.txt",
       "/.well-known/*",
       "/f", // anonymous PDF upload — `/f/*` does not match the bare path
       "/f/*", // and retrieval of one
+      "/h/*", // an uploaded HTML page, rendered for the viewer's frame
       "/auth/*", // magic-link sign-in
       "/app", // dashboard shell (app.html)
       "/app/*", // and its client-routed sub-paths, which have no asset of their own
-      "/mcp", // account-wide MCP, behind OAuth (src/oauth.ts)
+      "/integrations/*", // the Slack app's OAuth and Events endpoints
+      // Account-wide MCP behind OAuth (src/oauth.ts). "/mcp" itself is in the site list below.
       "/mcp/*",
       "/authorize",
-      "/oauth/*"
+      "/oauth/*",
+      // apps/site's pages, for `Accept: text/markdown` (src/site-pages.ts). Mirrors
+      // routes.json `pages` + `trees`; src/site-pages.test.ts fails on drift.
+      "/features",
+      "/compare",
+      "/alternatives",
+      "/use-cases",
+      "/guides",
+      "/changelog",
+      "/pricing",
+      "/mcp",
+      "/website-feedback-statistics",
+      "/about",
+      "/support",
+      "/privacy",
+      "/vs/*",
+      "/for/*",
+      "/alternatives/*",
+      "/guides/*",
+      "/changelog/*"
     ]
   },
   // Secrets, set with `wrangler secret put <NAME>` — deliberately not `vars`,
@@ -59,7 +81,68 @@
   //                 `proxy_render_failed` never recorded a single event while
   //                 client-side telemetry looked healthy. Verify a deploy by
   //                 checking the PostHog event list, not the code.
-  //   POSTHOG_HOST  Optional. Defaults to https://us.i.posthog.com.
+  //   POSTHOG_HOST  Optional. Defaults to https://us.i.posthog.com. Also the
+  //                 upstream of the browser's /_r relay.
+  //   SLACK_CLIENT_ID, SLACK_CLIENT_SECRET, SLACK_SIGNING_SECRET
+  //                 The two-way Slack app's credentials (docs/slack-app.md).
+  //   SLACK_TOKEN_KEY
+  //                 Base64 of 32 random bytes (`openssl rand -base64 32`): the
+  //                 AES-GCM key bot tokens are sealed under in D1. Rotating it
+  //                 orphans every install. Any of the four unset turns the
+  //                 Slack app off and hides it in the UI.
+  // Voice-note transcripts: POST /f/:id/transcribe runs whisper-large-v3-turbo.
+  "ai": { "binding": "AI" },
+  // Caps /f/:id/transcribe per client IP (keyed by cf-connecting-ip). 10 calls a minute per
+  // Cloudflare location; `namespace_id` only has to be unique within the account.
+  // https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/
+  "ratelimits": [
+    {
+      "name": "TRANSCRIBE_LIMITER",
+      "namespace_id": "4271",
+      "simple": { "limit": 10, "period": 60 }
+    },
+    {
+      // Sign-in and invite mail per client IP. Cloudflare advises against IP keys
+      // (shared NATs), but these routes are signed out, so there is no better one.
+      "name": "EMAIL_LIMITER",
+      "namespace_id": "4272",
+      "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      // Anonymous POST /f per client IP: screenshots, voice and video notes.
+      "name": "UPLOAD_LIMITER",
+      "namespace_id": "4273",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      // POST /f?kind=html|zip per client IP: a page is rendered, a zip is inflated and written
+      // file by file. Approximate and per location like the rest; the exact cap is UPLOAD_BUDGET.
+      "name": "SITE_UPLOAD_LIMITER",
+      "namespace_id": "4277",
+      "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      // Top-level page fetches and renders per client IP: GET /proxy, /s/:id/page.json and an
+      // uncached /og/page.png. A viewer fetches one page per navigation; /px/* assets are not counted.
+      "name": "FETCH_LIMITER",
+      "namespace_id": "4274",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      // Anonymous room traffic per client IP: share API writes, /s/:id/mcp calls and /ws opens.
+      // Sized for an agent working a queue of comments; autosave posts at most every 3s per tab.
+      "name": "ROOM_LIMITER",
+      "namespace_id": "4275",
+      "simple": { "limit": 120, "period": 60 }
+    },
+    {
+      // /px/* sub-resources fetched through the paid fixed-IP relay, per client IP, on a cache
+      // miss only. One challenged page can miss on a few hundred assets before the colo cache fills.
+      "name": "RELAY_LIMITER",
+      "namespace_id": "4276",
+      "simple": { "limit": 300, "period": 60 }
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
@@ -78,6 +161,11 @@
       {
         "name": "ANNOTATION_ROOM",
         "class_name": "AnnotationRoom"
+      },
+      {
+        // One instance: the day's ledger of bytes and objects written to FILE_BUCKET (src/upload-budget.ts).
+        "name": "UPLOAD_BUDGET",
+        "class_name": "UploadBudget"
       }
     ]
   },
@@ -101,7 +189,18 @@
   // verified destination addresses on the account can receive anything.
   "send_email": [{ "name": "EMAIL" }],
   "vars": {
-    "MAIL_FROM": "login@from.viewengine.dev"
+    "MAIL_FROM": "login@from.viewengine.dev",
+    // Where outbound links and the OG base point. Production's; a local run sets
+    // APP_ORIGIN=http://localhost:5173 in .dev.vars, which overrides this.
+    "APP_ORIGIN": "https://markup.viewengine.dev",
+    // What all uploads together may write to FILE_BUCKET per UTC day: 2GB, and 50,000 objects
+    // (each a billed R2 Class A operation). Exact, unlike the per-IP limiters above. 0 pauses uploads.
+    "UPLOAD_DAILY_BYTES": 2147483648,
+    "UPLOAD_DAILY_PUTS": 50000,
+    // Pages' and zips' share of that (POST /f?kind=html|zip, and preview html): 500MB and 10,000
+    // objects, so one sender of valid zips cannot spend the day every screenshot and voice note needs.
+    "UPLOAD_DAILY_SITE_BYTES": 524288000,
+    "UPLOAD_DAILY_SITE_PUTS": 10000
     // MAIL_PROVIDER ("cloudflare" | "resend" | "console") pins the mailer and is
     // deliberately unset: with no pin, `mailerFor` takes the EMAIL binding above,
     // and a dev run with no binding falls to the console so the link prints in
@@ -118,6 +217,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["AnnotationRoom"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["UploadBudget"]
     }
   ]
 }

@@ -1,6 +1,6 @@
 {
   "name": "@marklayer/agent-tools",
-  "version": "0.0.0",
+  "version": "0.6.2",
   "private": true,
   "type": "module",
   "sideEffects": false,
@@ -8,6 +8,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./prompt": {
+      "types": "./src/prompt.ts",
+      "default": "./src/prompt.ts"
     }
   },
   "scripts": {
@@ -15,6 +19,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@marklayer/brand": "workspace:*",
     "@marklayer/types": "workspace:*",
     "zod": "^4.5.2"
   },

@@ -1,13 +1,15 @@
-import { Switch } from '@base-ui/react/switch';
-import { cn } from '@marklayer/types';
+import { parseRoomRef } from '@marklayer/brand/links';
+import { cn } from '@marklayer/ui/cn';
 import { type ComponentChildren, createContext } from 'preact';
 import { useContext, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { track } from '../lib/analytics';
 import { animationsFrozen, toggleAnimationsFrozen } from '../lib/freeze';
 import { geist } from '../lib/geist';
 import { glass } from '../lib/glass';
-import { Icon } from '../lib/icons';
-import { joinRoom } from '../lib/room';
-import { getRoomId, parseRoomRef } from '../lib/share';
+import { host } from '../lib/host-config';
+import { Icon, type IconName } from '../lib/icons';
+import { useDismissible } from '../lib/keymap';
+import { overlayHost } from '../lib/overlay-mount';
 import {
   blockInteractions,
   clearOnCopyEnabled,
@@ -16,21 +18,23 @@ import {
   isOutputDetail,
   lineWidth,
   markersVisible,
-  onSupport,
   outputDetail,
   PALETTE,
   setColor,
   setOutputDetail,
-  showSettings,
-  showShareDialog,
-  toast,
   toggleBlockInteractions,
   toggleClearOnCopy,
   toggleMarkersVisible,
   toggleToolbarMinimized,
   toolbarMinimized,
-} from '../lib/state';
+} from '../lib/prefs';
+import { joinRoom } from '../lib/room';
+import { getRoomId } from '../lib/room-id';
+import { toast } from '../lib/toasts';
+import { onSupport, requestShare, showSettings } from '../lib/ui-state';
 import { useCopyToClipboard } from '../lib/useCopy';
+import { version } from '../package.json';
+import { Toggle } from './Toggle';
 
 const PANEL_WIDTH = 296;
 const PANEL_GAP = 12;
@@ -47,7 +51,7 @@ const DEFAULT_HINT = 'Hover any setting for details.';
 
 /**
  * Context lifts the hint state out of the leaf rows. Without this every
- * interactive row (Row, ChevronLinkRow, ExportPngButton, etc.) would need an
+ * interactive row (Row, ChevronLinkRow, etc.) would need an
  * `onHint` prop drilled through it. With it, only the panel root holds the
  * state and any descendant can subscribe via `useHintSetter()`.
  */
@@ -80,29 +84,26 @@ function Section({ children, title }: { children: ComponentChildren; title?: str
   );
 }
 
-function Toggle({ on, onClick, label }: { on: boolean; onClick: () => void; label: string }) {
+function SettingToggle({
+  on,
+  onClick,
+  label,
+  setting,
+}: {
+  on: boolean;
+  onClick: () => void;
+  label: string;
+  setting: string;
+}) {
   return (
-    <Switch.Root
+    <Toggle
       checked={on}
-      onCheckedChange={(_checked: boolean) => onClick()}
-      aria-label={label}
-      className={cn(
-        'relative inline-flex items-center w-8 h-5 rounded-full cursor-pointer appearance-none border-none p-0',
-        'transition-[background-color] duration-150 outline-none',
-        'focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2',
-        'focus-visible:outline-(--ds-focus-color)',
-        'data-checked:bg-(--ds-gray-1000) data-unchecked:bg-(--ds-gray-alpha-500)',
-      )}
-    >
-      <Switch.Thumb
-        className={cn(
-          'absolute top-0.5 w-4 h-4 rounded-full bg-(--ds-background-100)',
-          '[box-shadow:var(--ds-shadow-border-small)]',
-          'transition-[left] duration-150 ease-out',
-          'data-checked:left-3.5 data-unchecked:left-0.5',
-        )}
-      />
-    </Switch.Root>
+      label={label}
+      onChange={(checked) => {
+        onClick();
+        track('setting_changed', { key: setting, value: checked });
+      }}
+    />
   );
 }
 
@@ -138,7 +139,10 @@ function StrokeWidthSelect() {
       <select
         aria-label="Stroke width"
         value={lineWidth.value}
-        onChange={(e) => (lineWidth.value = +e.currentTarget.value)}
+        onChange={(e) => {
+          lineWidth.value = +e.currentTarget.value;
+          track('setting_changed', { key: 'stroke_width', value: lineWidth.value });
+        }}
         class={fieldSelect}
       >
         {LINE_WIDTHS.map((v) => (
@@ -159,7 +163,9 @@ function OutputDetailSelect() {
         value={outputDetail.value}
         onChange={(e) => {
           const v = e.currentTarget.value;
-          if (isOutputDetail(v)) setOutputDetail(v);
+          if (!isOutputDetail(v)) return;
+          setOutputDetail(v);
+          track('setting_changed', { key: 'output_detail', value: v });
         }}
         class={fieldSelect}
       >
@@ -179,7 +185,10 @@ function ColorChip({ value }: { value: string }) {
       type="button"
       aria-label={`Color ${colorName(value)}`}
       aria-pressed={selected}
-      onClick={() => setColor(value)}
+      onClick={() => {
+        setColor(value);
+        track('setting_changed', { key: 'marker_color', value: colorName(value) });
+      }}
       class={cn(
         'relative w-6 h-6 rounded-full cursor-pointer appearance-none border-none p-0 outline-none',
         'transition-[box-shadow] duration-150',
@@ -196,7 +205,7 @@ function ColorChip({ value }: { value: string }) {
   );
 }
 
-function ChevronLinkRow({ icon, label, href, hint }: { icon: string; label: string; href: string; hint: string }) {
+function ChevronLinkRow({ icon, label, href, hint }: { icon: IconName; label: string; href: string; hint: string }) {
   const setHint = useHintSetter();
   return (
     <a
@@ -228,7 +237,7 @@ function ShareRow() {
       onMouseEnter={() => setHint('Get a public link and the command to connect an AI agent.')}
       onFocus={() => setHint('Get a public link and the command to connect an AI agent.')}
       onClick={() => {
-        showShareDialog.value = true;
+        requestShare();
         showSettings.value = false;
       }}
       class={cn(geist.row, geist.rowHover, 'justify-start gap-2.5')}
@@ -324,6 +333,7 @@ function JoinRoomRow() {
       toast('Could not reach that room', { type: 'error' });
       return;
     }
+    track('room_joined');
     setEditing(false);
     showSettings.value = false;
     toast('Joined room', { type: 'success' });
@@ -373,7 +383,7 @@ function PanelHeader() {
   return (
     <div class="flex items-center justify-between px-4 h-11">
       <span class="text-ui font-semibold tracking-ui text-(--ds-gray-1000)">MarkLayer</span>
-      <span class={cn(geist.meta, 'text-meta tabular-nums')}>v0.3</span>
+      <span class={cn(geist.meta, 'text-meta tabular-nums')}>v{version}</span>
     </div>
   );
 }
@@ -387,6 +397,12 @@ function PanelFootnote({ text }: { text: string }) {
 }
 
 export function SettingsPanel() {
+  useDismissible({
+    open: showSettings,
+    close: () => {
+      showSettings.value = false;
+    },
+  });
   const open = showSettings.value;
   const panelRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; bottom: number; maxHeight: number } | null>(null);
@@ -400,7 +416,7 @@ export function SettingsPanel() {
       // to find whichever root we're in (ShadowRoot or Document) and query there.
       const root =
         (panelRef.current?.getRootNode() as Document | ShadowRoot | null) ??
-        (document.querySelector('mark-layer')?.shadowRoot as ShadowRoot | null) ??
+        (overlayHost()?.shadowRoot as ShadowRoot | null) ??
         document;
       const btn = root.querySelector?.('[data-ml-anchor="settings"]') as HTMLElement | null;
       if (!btn) {
@@ -476,22 +492,47 @@ export function SettingsPanel() {
               <StrokeWidthSelect />
             </Row>
             <Row label="Compact toolbar" hint="Collapse the toolbar to just the active tool.">
-              <Toggle on={toolbarMinimized.value} onClick={toggleToolbarMinimized} label="Compact toolbar" />
+              <SettingToggle
+                on={toolbarMinimized.value}
+                onClick={toggleToolbarMinimized}
+                label="Compact toolbar"
+                setting="compact_toolbar"
+              />
             </Row>
             <Row label="Freeze animations" hint="Pause animations and media so you can annotate moving UI.">
-              <Toggle on={animationsFrozen.value} onClick={toggleAnimationsFrozen} label="Freeze animations" />
+              <SettingToggle
+                on={animationsFrozen.value}
+                onClick={toggleAnimationsFrozen}
+                label="Freeze animations"
+                setting="freeze_animations"
+              />
             </Row>
             <Row label="Show markers" hint="Hide placed pins, highlights, and drawings. Persists across reloads.">
-              <Toggle on={markersVisible.value} onClick={toggleMarkersVisible} label="Show markers" />
+              <SettingToggle
+                on={markersVisible.value}
+                onClick={toggleMarkersVisible}
+                label="Show markers"
+                setting="show_markers"
+              />
             </Row>
             <Row label="Block page interactions" hint="Block clicks on the page so you don't navigate by accident.">
-              <Toggle on={blockInteractions.value} onClick={toggleBlockInteractions} label="Block page interactions" />
+              <SettingToggle
+                on={blockInteractions.value}
+                onClick={toggleBlockInteractions}
+                label="Block page interactions"
+                setting="block_interactions"
+              />
             </Row>
             <Row
               label="Clear on copy/send"
               hint="Clear the inspector stack after each copy so the next handoff starts fresh."
             >
-              <Toggle on={clearOnCopyEnabled.value} onClick={toggleClearOnCopy} label="Clear on copy/send" />
+              <SettingToggle
+                on={clearOnCopyEnabled.value}
+                onClick={toggleClearOnCopy}
+                label="Clear on copy/send"
+                setting="clear_on_copy"
+              />
             </Row>
           </Section>
 
@@ -504,7 +545,7 @@ export function SettingsPanel() {
           </Section>
 
           <div class={geist.divider} />
-          <ShareRow />
+          {host.capabilities.share && <ShareRow />}
           <RoomIdRow />
           <JoinRoomRow />
           <ChevronLinkRow

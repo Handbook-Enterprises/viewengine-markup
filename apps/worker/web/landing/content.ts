@@ -1,25 +1,4 @@
-import { HOW_IT_WORKS_PATH } from '@ext/lib/share';
-
-/**
- * The three claims named under the review board.
- *
- * Text only: the visuals all live in one artifact now (see ReviewBoard) rather
- * than being restated as three small objects beside three paragraphs.
- */
-export const MOMENTS: { title: string; desc: string }[] = [
-  {
-    title: 'Send one link.',
-    desc: 'Whoever opens it can read the page and comment on it in their own browser. No account, nothing to install.',
-  },
-  {
-    title: 'Watch it happen.',
-    desc: 'Cursors, strokes and replies land for everyone at once, so a review is a conversation, not a queue of screenshots.',
-  },
-  {
-    title: 'It stays put.',
-    desc: 'Threads anchor to the element they were left on, so they survive a deploy, a reflow and a different screen size.',
-  },
-];
+import { HOW_IT_WORKS_PATH } from '@marklayer/brand/mark';
 
 /**
  * The nav's links. The page shipped with a logo, two icon links and no
@@ -48,5 +27,8 @@ export const NAV_LINKS: { label: string; href: string }[] = [
  */
 export const HERO_PIN_ID = 'ml-hero-pin';
 
+/** Who left the seeded pin; its purple is from the peer-cursor palette and tints every mark the page makes on itself. */
+export const HERO_AUTHOR = { name: 'Yuki', color: '#8b5cf6' };
+
 export const CTA_CLS =
-  'lp-cta inline-flex items-center gap-2 h-12 px-7 rounded-full text-white text-body font-medium no-underline transition-colors select-none';
+  'lp-cta inline-flex items-center gap-2 h-11 px-5 rounded-lg text-white text-ui-lg font-medium no-underline whitespace-nowrap transition-colors';

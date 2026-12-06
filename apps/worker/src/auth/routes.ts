@@ -1,30 +1,41 @@
-import {
-  inviteRequestSchema,
-  resolveOwnerExpiresAt,
-  signInRequestSchema,
-  updateLinkSettingsSchema,
-} from '@marklayer/types';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { csrf } from 'hono/csrf';
 import { createMiddleware } from 'hono/factory';
 import { Hono } from 'hono/tiny';
-import { inviteTemplate, sendEmail, signInTemplate } from '../email';
+import {
+  folderNameRequestSchema,
+  inviteRequestSchema,
+  LINK_PASSWORD_MAX,
+  LINK_PASSWORD_MIN,
+  MAX_FOLDER_NAME_LENGTH,
+  moveLinkRequestSchema,
+  resolveOwnerExpiresAt,
+  setLinkPasswordSchema,
+  signInRequestSchema,
+  updateLinkSettingsSchema,
+} from '../../shared/accounts';
+import { inviteTemplate, sendEmail, signInTemplate, UndeliverableAddressError } from '../email';
+import type { WaitUntil } from '../env';
+import { hashPassword } from '../lock/password';
 import { captureServer } from '../posthog';
-import { inviteStore, nowInSeconds } from '../store';
+import { overRateLimit } from '../rate-limit';
+import { annotationStore, inviteStore, nowInSeconds } from '../store';
 import { type AuthVariables, withUser } from './middleware';
 import { NEXT_COOKIE, safeNext } from './next';
-import { authStore, ownedStore } from './store';
+import { authStore, folderStore, ownedStore } from './store';
 import { mintToken } from './tokens';
 import { type AuthEnv, normalizeEmail, SESSION_COOKIE, SESSION_TTL_SECONDS, type User } from './types';
+import { confirmPage, expiredPage, isTokenShaped } from './verify-page';
 
-/** Where a redeemed link lands, and where a failed one lands with a reason to show. */
+/** Where a redeemed link lands. */
 const APP_PATH = '/app';
 
 function sessionCookieOptions(secure: boolean) {
   return {
     httpOnly: true,
     secure,
-    // Lax, not Strict: the magic link is a cross-site top-level GET from a mail
-    // client, and Strict would withhold the cookie we just set on that redirect.
+    // Lax, not Strict: people arrive from links in mail and chat, and Strict would
+    // withhold the session on that first cross-site navigation into the app.
     sameSite: 'Lax',
     path: '/',
     maxAge: SESSION_TTL_SECONDS,
@@ -47,16 +58,24 @@ function pingRoomRefreshAccess({
 }: {
   env: AuthEnv;
   // Just `waitUntil`, so both Hono's `ExecutionContext<unknown>` and a test double fit.
-  ctx: { waitUntil(promise: Promise<unknown>): void };
+  ctx: WaitUntil;
   id: string;
 }): void {
   const room = env.ANNOTATION_ROOM.get(env.ANNOTATION_ROOM.idFromName(id));
-  ctx.waitUntil(
-    room
-      .fetch(new Request(`https://room/refresh-access?id=${encodeURIComponent(id)}`, { method: 'POST' }))
-      .catch(() => undefined),
-  );
+  ctx.waitUntil(room.refreshAccess().catch(() => undefined));
 }
+
+/**
+ * Tells a room its password changed, so it closes every socket admitted under
+ * an older generation. Off the response path like the access ping: a lost ping
+ * leaves sockets open until they reconnect, and every reconnect is re-gated.
+ */
+function pingRoomRevoke({ env, ctx, id, gen }: { env: AuthEnv; ctx: WaitUntil; id: string; gen: number }): void {
+  const room = env.ANNOTATION_ROOM.get(env.ANNOTATION_ROOM.idFromName(id));
+  ctx.waitUntil(room.revoke(gen).catch(() => undefined));
+}
+
+const UNDELIVERABLE = 'We cannot deliver mail to that address. Check it for a typo, or use another one.';
 
 export const auth = new Hono<AuthApp>();
 
@@ -69,6 +88,11 @@ auth.post('/request', async (c) => {
   if (!body.success) return c.json({ error: 'An email address is required.' }, 400);
   const email = normalizeEmail(body.data.email);
   if (!email) return c.json({ error: 'That does not look like an email address.' }, 400);
+
+  // Signed-out mail to any typed address: a script spraying made-up ones would bounce
+  // the sending domain into a pause, which the per-address throttle cannot see.
+  if (await overRateLimit({ limiter: c.env.EMAIL_LIMITER, req: c.req }))
+    return c.json({ error: 'Too many requests. Try again in a minute.' }, 429);
 
   const store = authStore(c.env.DB);
   const wait = await store.throttleSeconds(email);
@@ -84,6 +108,7 @@ auth.post('/request', async (c) => {
     // The token row is already written and will expire on its own. Surface the
     // failure rather than claiming success: a person waiting on a mail that was
     // never sent has no way to tell that from a slow inbox.
+    if (err instanceof UndeliverableAddressError) return c.json({ error: UNDELIVERABLE }, 400);
     console.error('sign-in email failed', err);
     return c.json({ error: 'Could not send the email just now. Try again shortly.' }, 502);
   }
@@ -111,6 +136,9 @@ auth.post('/links/:id/invite', async (c) => {
   const link = new URL(body.data.url);
   if (link.origin !== new URL(c.req.url).origin) return c.json({ error: 'That link looks invalid.' }, 400);
 
+  if (await overRateLimit({ limiter: c.env.EMAIL_LIMITER, req: c.req }))
+    return c.json({ error: 'Too many invites. Try again in a minute.' }, 429);
+
   const linkId = c.req.param('id');
   const store = inviteStore(c.env.DB);
   const wait = await store.throttleSeconds({ linkId, email });
@@ -119,6 +147,7 @@ auth.post('/links/:id/invite', async (c) => {
   try {
     await sendEmail({ env: c.env, to: email, template: inviteTemplate, data: { link: link.toString() } });
   } catch (err) {
+    if (err instanceof UndeliverableAddressError) return c.json({ error: UNDELIVERABLE }, 400);
     console.error('invite email failed', err);
     return c.json({ error: 'Could not send the invite just now. Try again shortly.' }, 502);
   }
@@ -127,16 +156,24 @@ auth.post('/links/:id/invite', async (c) => {
   return c.json({ ok: true }, 200);
 });
 
-auth.get('/verify', async (c) => {
+auth.get('/verify', (c) => {
   const token = c.req.query('token');
-  if (!token) return c.redirect(`${APP_PATH}?error=missing`, 302);
+  return isTokenShaped(token) ? confirmPage(token) : expiredPage();
+});
+
+// csrf(): the form is ours, so a POST from any other origin is someone trying to sign the reader into their account.
+auth.post('/verify', csrf(), async (c) => {
+  const form = await c.req.parseBody().catch(() => null);
+  const token = form?.token;
+  if (typeof token !== 'string' || !isTokenShaped(token)) return expiredPage();
 
   const store = authStore(c.env.DB);
   const email = await store.redeemLoginToken(token);
-  if (!email) return c.redirect(`${APP_PATH}?error=expired`, 302);
-
-  const user = await store.upsertUser(email);
-  if (!user) return c.redirect(`${APP_PATH}?error=expired`, 302);
+  const user = email ? await store.upsertUser(email) : null;
+  if (!user) {
+    captureServer(c.env, c.executionCtx, 'sign_in_expired', {});
+    return expiredPage();
+  }
   const session = mintToken();
   await store.createSession({ userId: user.id, token: session });
 
@@ -145,7 +182,8 @@ auth.get('/verify', async (c) => {
   // Signed in from an agent's OAuth screen: go back to it rather than the dashboard.
   const next = safeNext(getCookie(c, NEXT_COOKIE));
   if (next) deleteCookie(c, NEXT_COOKIE, { path: '/' });
-  return c.redirect(next ?? APP_PATH, 302);
+  // 303 so the browser follows with a GET, and a refresh does not re-post a spent token.
+  return c.redirect(next ?? APP_PATH, 303);
 });
 
 /**
@@ -183,10 +221,36 @@ auth.post('/links/:id', async (c) => {
 auth.delete('/links/:id', async (c) => {
   const ownerId = c.get('session').id;
   const id = c.req.param('id');
-  const released = await ownedStore(c.env.DB).releaseAnnotation({ id, ownerId });
+  const before = await annotationStore(c.env.DB).getLock(id);
+  const released = await ownedStore(c.env.DB).releaseAnnotationGen({ id, ownerId });
   // Release reopened editing to everyone, which a warm room would not notice.
   if (released) pingRoomRefreshAccess({ env: c.env, ctx: c.executionCtx, id });
-  return c.json({ released }, 200);
+  // It also dropped the password, which ends every session, the same as removing it by hand.
+  if (released && before?.passwordHash) {
+    pingRoomRevoke({ env: c.env, ctx: c.executionCtx, id, gen: released.gen });
+  }
+  return c.json({ released: released !== null }, 200);
+});
+
+/**
+ * Sets, changes or removes the link's password. Any of the three ends every
+ * open session: unlock cookies carry the old generation, and the room closes
+ * the sockets admitted under it. Only the owner reaches this, which is also
+ * why a protected link is always an owned one.
+ */
+auth.put('/links/:id/password', async (c) => {
+  const body = setLinkPasswordSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) {
+    return c.json({ error: `A password needs ${LINK_PASSWORD_MIN} to ${LINK_PASSWORD_MAX} characters.` }, 400);
+  }
+  const id = c.req.param('id');
+  const hash = body.data.password === null ? null : await hashPassword(body.data.password);
+  const gen = await ownedStore(c.env.DB).setPassword({ id, ownerId: c.get('session').id, hash });
+  // Same silent no-op as PATCH: a non-owner poking at an id is not worth a 403.
+  if (gen === null) return c.json({ updated: false }, 200);
+  pingRoomRevoke({ env: c.env, ctx: c.executionCtx, id, gen });
+  captureServer(c.env, c.executionCtx, 'link_password_updated', { protected: hash !== null });
+  return c.json({ updated: true }, 200);
 });
 
 auth.patch('/links/:id', async (c) => {
@@ -197,7 +261,7 @@ auth.patch('/links/:id', async (c) => {
   const id = c.req.param('id');
   const store = ownedStore(c.env.DB);
   const current = await store.getSettings({ id, ownerId });
-  // Same silent no-op convention as releaseAnnotation: the common cause is a
+  // Same silent no-op convention as releaseAnnotationGen: the common cause is a
   // non-owner poking at an id they don't hold, not worth a 403.
   if (!current) return c.json({ updated: false }, 200);
 
@@ -214,6 +278,47 @@ auth.patch('/links/:id', async (c) => {
     captureServer(c.env, c.executionCtx, 'link_settings_updated', { access });
   }
   return c.json({ updated }, 200);
+});
+
+auth.put('/links/:id/folder', async (c) => {
+  const body = moveLinkRequestSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ error: 'Invalid folder.' }, 400);
+  const moved = await ownedStore(c.env.DB).moveAnnotation({
+    id: c.req.param('id'),
+    ownerId: c.get('session').id,
+    folderId: body.data.folderId,
+  });
+  return c.json({ moved }, 200);
+});
+
+auth.use('/folders', requireSession);
+auth.use('/folders/*', requireSession);
+
+auth.get('/folders', async (c) => c.json({ folders: await folderStore(c.env.DB).list(c.get('session').id) }, 200));
+
+auth.post('/folders', async (c) => {
+  const body = folderNameRequestSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success)
+    return c.json({ error: `Give the folder a name of up to ${MAX_FOLDER_NAME_LENGTH} characters.` }, 400);
+  const folder = await folderStore(c.env.DB).create({ ownerId: c.get('session').id, name: body.data.name });
+  return c.json({ folder }, 200);
+});
+
+auth.patch('/folders/:id', async (c) => {
+  const body = folderNameRequestSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success)
+    return c.json({ error: `Give the folder a name of up to ${MAX_FOLDER_NAME_LENGTH} characters.` }, 400);
+  const updated = await folderStore(c.env.DB).rename({
+    id: c.req.param('id'),
+    ownerId: c.get('session').id,
+    name: body.data.name,
+  });
+  return c.json({ updated }, 200);
+});
+
+auth.delete('/folders/:id', async (c) => {
+  const deleted = await folderStore(c.env.DB).remove({ id: c.req.param('id'), ownerId: c.get('session').id });
+  return c.json({ deleted }, 200);
 });
 
 auth.post('/logout', async (c) => {

@@ -1,291 +1,188 @@
-import type { PageReading } from '@marklayer/agent-tools';
 import {
-  callRoomTool,
-  classifyOp,
-  describedSchema,
-  isWatchableOp as isWatchable,
-  type RoomMeta,
-  type RoomOps,
-  TOOLS,
+  callTool,
+  flagOn,
+  instructionsFor,
+  MCP_SERVER_VERSION,
+  type PageReading,
+  RoomCore,
+  type RoomTransport,
+  readOnlyReason,
   type ToolContent,
-  WATCH_DEFAULT_SECONDS,
-  type WatchEvent,
+  type ToolSpec,
+  toolsFor,
 } from '@marklayer/agent-tools';
-import {
-  type AnnotationOp,
-  agentColor,
-  type CommentOp,
-  type CommentPriority,
-  type CommentStatus,
-  type DrawOp,
-  normalizeSuggestion,
-  opAnchor,
-  opsArraySchema,
-  resolveOpStatus,
-  type SelectionOp,
-  type SelectionRect,
-  type TargetElement,
-} from '@marklayer/types';
+import { parseHostedPath } from '@marklayer/brand/links';
+import { agentBrand, agentPresence } from '@marklayer/types/agents';
 import { McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { nanoid } from 'nanoid';
-import type { AnnotationRoom } from './annotation-room';
+import { z } from 'zod/mini';
+import type { Env, WaitUntil } from './env';
+import { readHostedPage } from './hosted-page';
 import { outlinePage } from './page-outline';
-import { fetchPage } from './proxy';
+import { captureServer } from './posthog';
+import { createPreviewRoom } from './preview';
+import { fetchPage, type RelaySettings } from './proxy';
+import type { AgentAs, RoomStub } from './room-stub';
 import { publicToolName, publicToolText } from './tool-names';
 
+/** An uploaded page is read from storage; anything else goes through the proxy. */
+export type PageSettings = RelaySettings & Pick<Env['Bindings'], 'FILE_BUCKET'>;
+
 /**
- * A room reached by RPC instead of a socket.
- *
- * Same contract the stdio client implements, so the tools are dispatched once
- * and answer identically on both. The difference is where the state lives:
- * nothing is held between calls here, because the Durable Object already holds
- * it — a Worker request loads a snapshot, acts, and goes away.
+ * Read a page through the proxy's own path, so it inherits the SSRF guard and the
+ * fixed-IP relay a WAF-blocked host needs: why this is not a fetch from wherever an agent runs.
  */
-/**
- * Read the page a room annotates. Fetched through the proxy's own path, so it
- * inherits the SSRF guard and the fixed-IP relay a WAF-blocked host needs —
- * the reason this cannot be a fetch from wherever an agent happens to run.
- */
-export async function readRoomPage({
-  stub,
-  roomId,
-  env,
-  url,
-}: {
-  stub: DurableObjectStub<AnnotationRoom>;
-  roomId: string;
-  env: Parameters<typeof fetchPage>[0]['env'];
-  url?: string | null;
-}): Promise<PageReading | null> {
-  const target = url ?? (await stub.agentSnapshot(roomId)).url;
-  if (!target) return null;
-  const page = await fetchPage({ url: target, env });
+async function readPage({ url, env }: { url: string; env: PageSettings }): Promise<PageReading | null> {
+  const hosted = parseHostedPath(url);
+  if (hosted) {
+    const object = await readHostedPage({ env, ...hosted });
+    return object ? outlinePage({ html: await object.text(), url }) : null;
+  }
+  const page = await fetchPage({ url, env });
   if (!page.stream || page.status >= 400 || !page.contentType.includes('html')) return null;
   return outlinePage({ html: await new Response(page.stream).text(), url: page.finalUrl });
 }
 
-export class WorkerRoom implements RoomOps {
-  private ops: DrawOp[] = [];
-  private meta: RoomMeta = { url: null, width: null, createdAt: null, expiresAt: null };
-  private canEdit = true;
+/** The page a room annotates, for a caller that has not loaded the room. */
+export async function readRoomPage({ stub, env }: { stub: RoomStub; env: PageSettings }): Promise<PageReading | null> {
+  const { url } = await stub.snapshot();
+  return url ? readPage({ url, env }) : null;
+}
 
-  constructor(
-    private readonly stub: DurableObjectStub<AnnotationRoom>,
-    readonly roomId: string,
-    private readonly agentId: string,
-    private readonly env: Parameters<typeof fetchPage>[0]['env'],
-    /** The signed-in owner when reached through the account-wide `/mcp`; unset on `/s/:id/mcp`. */
-    private readonly userId?: string,
-  ) {}
+/**
+ * A room reached by RPC instead of a socket. Nothing is held between calls: the Durable
+ * Object keeps the state, so a request loads it into a core, acts, and goes away.
+ * `as` carries the signed-in user on the account-wide `/mcp` (account-mcp.ts).
+ */
+export async function loadRoom({
+  stub,
+  roomId,
+  agentId,
+  session,
+  env,
+  readOnly,
+  as,
+}: {
+  stub: RoomStub;
+  roomId: string;
+  agentId: string;
+  session: string;
+  env: PageSettings;
+  readOnly: boolean;
+  as?: AgentAs;
+}): Promise<RoomCore> {
+  const peer = agentPresence({ agentId, session });
+  const { missed, ...snapshot } = await stub.join(peer, as);
+  let cursor = snapshot.cursor;
+  const transport: RoomTransport = {
+    send: (msg) => stub.send(msg, as),
+    // The room parks the wait, so each pass of the core's watch loop is one call rather than a poll.
+    wait: async (ms) => {
+      const result = await stub.watch({ timeoutMs: ms, since: cursor, peerId: peer.id });
+      cursor = result.cursor;
+      return result.messages;
+    },
+    readPage: async (url) => (url ? readPage({ url, env }) : null),
+  };
+  const room = new RoomCore({ roomId, agentId, session, transport, newId: nanoid, readOnlyByChoice: readOnly });
+  room.apply({ type: 'init', ...snapshot });
+  room.catchUp(missed);
+  return room;
+}
 
-  /** One round trip for everything a tool call might read. Also marks the agent present. */
-  async load(): Promise<void> {
-    await this.stub.agentHeartbeat(this.roomId, {
-      id: `mcp-${this.agentId}`,
-      name: this.agentId,
-      color: agentColor(this.agentId),
-    });
-    const snapshot = await this.stub.agentSnapshot(this.roomId, this.userId);
-    const parsed = opsArraySchema.safeParse(snapshot.ops);
-    this.ops = parsed.success ? parsed.data : [];
-    this.meta = {
-      url: snapshot.url,
-      width: snapshot.width,
-      createdAt: snapshot.createdAt,
-      expiresAt: snapshot.expiresAt,
-    };
-    this.canEdit = snapshot.canEdit;
-  }
-
-  get viewOnly(): boolean {
-    return !this.canEdit;
-  }
-
-  /** Nothing to be disconnected from: the room is a call away, not a socket held open. */
-  checkLive(): string | null {
-    return null;
-  }
-
-  readPage(): Promise<PageReading | null> {
-    return readRoomPage({ stub: this.stub, roomId: this.roomId, env: this.env, url: this.meta.url });
-  }
-
-  getMeta(): RoomMeta {
-    return { ...this.meta };
-  }
-
-  listAnnotations(filter?: { status?: CommentStatus | 'all' }): AnnotationOp[] {
-    const status = filter?.status ?? 'all';
-    return this.ops.filter(
-      (op): op is AnnotationOp => isWatchable(op) && (status === 'all' || resolveOpStatus(op) === status),
-    );
-  }
-
-  getAnnotation(id: string): { op: AnnotationOp; replies: CommentOp[] } | null {
-    const op = this.ops.find((o): o is AnnotationOp => isWatchable(o) && o.id === id);
-    if (!op) return null;
-    return { op, replies: this.ops.filter((o): o is CommentOp => o.tool === 'comment' && o.parentId === id) };
-  }
-
-  /**
-   * The Durable Object parks the wait, so this is one call rather than a poll.
-   * Classification runs here against the snapshot already loaded, which is what
-   * makes a handoff mean the same thing on both transports.
-   */
-  async watch({
-    timeoutSeconds = WATCH_DEFAULT_SECONDS,
-  }: {
-    timeoutSeconds?: number;
-    batchMs?: number;
-  }): Promise<WatchEvent[]> {
-    const arrived = await this.stub.agentWatch(this.roomId, { timeoutMs: timeoutSeconds * 1000 });
-    const events: WatchEvent[] = [];
-    for (const op of arrived) {
-      const event = classifyOp({ op, ops: this.ops, agentId: this.agentId });
-      if (event) events.push(event);
-    }
-    return events;
-  }
-
-  private patch(id: string, patch: Record<string, unknown>): Promise<boolean> {
-    return this.stub.agentPatchOp(this.roomId, id, patch);
-  }
-
-  acknowledge(id: string): Promise<boolean> {
-    return this.patch(id, { status: 'in_progress', assignedAgent: this.agentId });
-  }
-
-  async resolve(id: string, summary?: string): Promise<boolean> {
-    if (summary) await this.reply(id, summary);
-    return this.patch(id, { status: 'resolved', resolved: true });
-  }
-
-  dismiss(id: string, reason: string): Promise<boolean> {
-    return this.patch(id, { status: 'dismissed', dismissReason: reason, assignedAgent: this.agentId });
-  }
-
-  async reply(id: string, text: string): Promise<boolean> {
-    const parent = this.ops.find((o): o is AnnotationOp => isWatchable(o) && o.id === id);
-    if (!parent) return false;
-    return this.push({
-      ...this.signature(),
-      id: nanoid(),
-      tool: 'comment',
-      num: this.nextNum(),
-      text,
-      ...opAnchor(parent),
-      lineWidth: parent.lineWidth,
-      parentId: id,
-    });
-  }
-
-  async create({
-    text,
-    x,
-    y,
-    priority,
-    target,
-  }: {
-    text: string;
-    x: number;
-    y: number;
-    priority?: CommentPriority;
-    target?: TargetElement;
-  }): Promise<{ id: string } | null> {
-    const op: CommentOp = {
-      ...this.signature(),
-      id: nanoid(),
-      tool: 'comment',
-      num: this.nextNum(),
-      text,
-      x,
-      y,
-      lineWidth: 2,
-      ...(priority ? { priority } : {}),
-      ...(target ? { target } : {}),
-    };
-    return (await this.push(op)) ? { id: op.id } : null;
-  }
-
-  async suggestEdit({
-    text,
-    suggestion,
-    rects,
-    comment,
-    priority,
-    target,
-  }: {
-    text: string;
-    suggestion: string;
-    rects: SelectionRect[];
-    comment?: string;
-    priority?: CommentPriority;
-    target?: TargetElement;
-  }): Promise<{ id: string } | null> {
-    const op: SelectionOp = {
-      ...this.signature(),
-      id: nanoid(),
-      tool: 'selection',
-      text,
-      rects,
-      // Re-normalized rather than trusted verbatim: the schema refine proved it
-      // differs from `text`, not that it is trimmed.
-      suggestion: normalizeSuggestion({ text, suggestion }) ?? suggestion,
-      lineWidth: 2,
-      ...(comment ? { comment } : {}),
-      ...(priority ? { priority } : {}),
-      ...(target ? { target } : {}),
-    };
-    return (await this.push(op)) ? { id: op.id } : null;
-  }
-
-  /** Every op this agent writes is signed and coloured the same way. */
-  private signature() {
-    return {
-      color: agentColor(this.agentId),
-      ts: Date.now(),
-      author: this.agentId,
-      // Stable across sessions: without it the roster forgets the agent as soon
-      // as it stops calling, and nobody can assign or @mention it afterwards.
-      authorId: this.agentId,
-      assignedAgent: this.agentId,
-    };
-  }
-
-  /** Replies are numbered off root threads only, or one would take a real comment's number. */
-  private nextNum(): number {
-    return this.ops.filter((o) => o.tool === 'comment' && !o.parentId).length + 1;
-  }
-
-  private async push(op: DrawOp): Promise<boolean> {
-    const written = await this.stub.agentPushOp(this.roomId, op, this.userId);
-    if (written) this.ops.push(op);
-    return written;
-  }
+/**
+ * Advertise a tool's arguments to MCP without validating them twice.
+ *
+ * SDK v2 takes a Standard Schema that both validates a call and describes itself for
+ * `tools/list`. Only the describing half is wanted: `callTool` already validates, against
+ * the Zod inputs that own the error text an agent reads. (Zod cannot fill this slot:
+ * only the full package carries `~standard.jsonSchema`, and this repo ships `zod/mini`.)
+ */
+export function describedSchema(json: ToolSpec['inputSchema']) {
+  const convert = () => json;
+  return {
+    '~standard': {
+      version: 1 as const,
+      vendor: 'marklayer',
+      validate: (value: unknown) => ({ value }),
+      // A Converter, not a function: the SDK asks input and output separately.
+      jsonSchema: { input: convert, output: convert },
+    },
+  };
 }
 
 /**
  * Build the MCP server for one request. Stateless on purpose: the SDK object is
  * cheap, and the session it would otherwise hold lives in the Durable Object.
  */
-function buildServer({ room, apiBase }: { room: WorkerRoom; apiBase: string }): McpServer {
-  const server = new McpServer({ name: 'viewengine-markup', version: '1.0.0' });
-  for (const tool of TOOLS) {
-    // connect_room has no meaning here: the room is named in the URL.
-    if (tool.name === 'marklayer_connect_room') continue;
+function buildServer({
+  room,
+  apiBase,
+  createPreview,
+  onToolCall,
+}: {
+  room: RoomCore;
+  apiBase: string;
+  createPreview: Parameters<typeof callTool>[0]['createPreview'];
+  onToolCall: (call: { tool: string; ok: boolean; duration_ms: number }) => void;
+}): McpServer {
+  const server = new McpServer(
+    { name: 'viewengine-markup', version: MCP_SERVER_VERSION },
+    // Built per request after the room loads, so the read-only line reflects the link as it is now.
+    { instructions: publicToolText(instructionsFor({ transport: 'http', readOnly: readOnlyReason(room) })) },
+  );
+  for (const tool of toolsFor('http')) {
+    // Published as markup_*; the handler still calls the shared contract by its marklayer_* name.
     server.registerTool(
       publicToolName(tool.name),
       {
         description: publicToolText(tool.description),
         inputSchema: describedSchema(tool.inputSchema),
+        annotations: tool.annotations,
       },
       async (args: unknown): Promise<ToolContent> => {
-        const answered = await callRoomTool({ name: tool.name, args, room, apiBase });
+        const started = Date.now();
+        let answered: ToolContent | null = null;
+        try {
+          answered = await callTool({ name: tool.name, args, room, apiBase, createPreview });
+        } finally {
+          onToolCall({
+            tool: tool.name,
+            ok: answered !== null && !answered.isError,
+            duration_ms: Date.now() - started,
+          });
+        }
         return answered ?? { content: [{ type: 'text', text: `unknown tool: ${tool.name}` }], isError: true };
       },
     );
   }
   return server;
+}
+
+/** What a client that never initialized shares: one presence entry, not a new peer on every call. */
+const NO_SESSION = 'http';
+/** Echoed into a peer id everyone in the room receives, so only the shape minted below is taken back. */
+const SESSION_ID = /^[\w-]{1,64}$/;
+const initializeRequest = z.object({ method: z.literal('initialize') });
+
+/**
+ * The SDK stays stateless (a transport per request cannot validate a session), so a session
+ * here is only a name: minted on `initialize`, as the spec lets a server do, and sent back
+ * by the client on every later request. Without this no HTTP client would ever have one.
+ */
+export async function mcpSession(request: Request): Promise<{ session: string; minted: boolean }> {
+  const sent = request.headers.get('mcp-session-id');
+  if (sent && SESSION_ID.test(sent)) return { session: sent, minted: false };
+  const body: unknown =
+    request.method === 'POST'
+      ? await request
+          .clone()
+          .json()
+          .catch(() => null)
+      : null;
+  return initializeRequest.safeParse(body).success
+    ? { session: nanoid(), minted: true }
+    : { session: NO_SESSION, minted: false };
 }
 
 export async function handleMcpRequest({
@@ -295,20 +192,53 @@ export async function handleMcpRequest({
   apiBase,
   agentId,
   env,
+  ctx,
 }: {
   request: Request;
-  stub: DurableObjectStub<AnnotationRoom>;
+  stub: RoomStub;
   roomId: string;
   apiBase: string;
   agentId: string;
-  env: Parameters<typeof fetchPage>[0]['env'];
+  env: PageSettings & Pick<Env['Bindings'], 'DB' | 'UPLOAD_BUDGET' | 'POSTHOG_KEY' | 'POSTHOG_HOST'>;
+  ctx: WaitUntil;
 }): Promise<Response> {
-  const room = new WorkerRoom(stub, roomId, agentId, env);
-  await room.load();
-  const server = buildServer({ room, apiBase });
-  // No session id: each request is self-contained, which is what lets this run
-  // on a Worker with nothing held between calls.
+  const { session, minted } = await mcpSession(request);
+  if (minted) captureServer(env, ctx, 'mcp_room_connected', { transport: 'http', agent: agentBrand(agentId) });
+  // `?readonly=1` narrows an editable link for one agent; the room's own view-only check runs regardless.
+  const readOnly = flagOn(new URL(request.url).searchParams.get('readonly'));
+  const room = await loadRoom({ stub, roomId, agentId, session, env, readOnly });
+  const server = buildServer({
+    room,
+    apiBase,
+    // The endpoint stays bound to this room, so a new preview is opened beside it
+    // and chained to it when repo and branch match.
+    createPreview: async (req) => {
+      const created = await createPreviewRoom({
+        env,
+        request: req,
+        agentId,
+        origin: apiBase,
+        headers: request.headers,
+        fallbackPrevious: roomId,
+      });
+      if (!('error' in created)) {
+        captureServer(env, ctx, 'preview_shared', {
+          versioned: created.previous !== null,
+          from: req.html === undefined ? 'url' : 'html',
+          transport: 'http',
+        });
+      }
+      return created;
+    },
+    // Name, outcome and time only: arguments and results carry room ids, page URLs and comment text.
+    onToolCall: (call) => captureServer(env, ctx, 'mcp_tool_called', call),
+  });
+  // Each request is self-contained, which is what lets this run on a Worker with nothing held between calls.
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   await server.connect(transport);
-  return transport.handleRequest(request);
+  const response = await transport.handleRequest(request);
+  if (!minted) return response;
+  const named = new Response(response.body, response);
+  named.headers.set('Mcp-Session-Id', session);
+  return named;
 }

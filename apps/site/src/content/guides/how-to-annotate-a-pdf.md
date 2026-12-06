@@ -1,12 +1,13 @@
 ---
 order: 3
 title: "How to Annotate a PDF Free, With No Account (2026)"
-description: "Four free ways to mark up a PDF: Preview on a Mac, Edge on Windows, Acrobat Reader, and the browser. Plus the one thing none of them do, which is let a second person reply."
+description: "Four free ways to mark up a PDF: Preview on a Mac, Edge on Windows, Acrobat Reader, and the browser. Plus the one thing none of them do: let someone reply."
 h1: "How to annotate a PDF for free"
+nav: "Annotate a PDF"
 intro: "You can write on a PDF for free right now, with software already installed, and no account. Preview does it on a Mac. Edge does it on Windows. Acrobat Reader does it on both. Where all three fall over is the second person: each one saves your marks into a file, and a file cannot hold a reply. Here is each route, and what to use when the review is a conversation rather than a note to yourself."
 bottomLine: "Annotating a PDF alone is a solved problem and has been for years. Use Preview's Markup on a Mac, the PDF reader in Microsoft Edge on Windows, or the free Adobe Acrobat Reader on either. None costs anything, none needs a login, and all three write the marks into the file. Annotating a PDF with other people is the part that is still broken, because emailing a marked-up file produces two forks and no thread. For that, open the PDF behind a link with an annotation layer over it and send the link, so every comment and its answer stay pinned to the page they are about."
 published: 2026-09-17
-modified: 2026-09-17
+modified: 2026-10-21
 faq:
   - q: "How do I annotate a PDF for free without an account?"
     a: "Use the reader you already have. On a Mac, open the PDF in Preview and click the Markup button for pen, shapes, text, highlighting and notes. On Windows, Microsoft Edge is the default PDF reader and its toolbar has highlight, freehand draw and text notes. On either platform, Adobe Acrobat Reader is free and its comment tools cost nothing; only editing the PDF's own text is paid. None of the three asks you to sign in."
@@ -19,7 +20,7 @@ faq:
   - q: "Does highlighting work on a PDF, or only drawing?"
     a: "Both, as long as the PDF has a real text layer. The text stays selectable, so a highlight binds to the words you picked rather than to a rectangle in space. A scanned PDF is different: a photographed or faxed document has no text layer and therefore no words to attach a highlight to, so you get drawing, arrows, area captures and pinned comments but not text highlights."
   - q: "Can I download the annotated PDF afterwards?"
-    a: "Not from MarkLayer. The annotations live in the share link as a layer over the file, and nothing is written back into the PDF, so there is no marked-up copy to hand in. That is the trade for not needing an account. If the deliverable has to be one annotated file, use Preview, Edge or Acrobat Reader, which all save the marks into the PDF itself."
+    a: "Yes, if you uploaded it. The annotations live in the share link and nothing is written back into the original, but Download annotated file in the annotations panel's menu builds a copy: every page rasterized with its drawings, highlights, areas and numbered comment pins on it. The copy's pages are images, so its text is no longer selectable. If the marks have to stay editable PDF annotations, use Preview, Edge or Acrobat Reader, which save them into the file itself."
   - q: "What is the largest PDF I can upload?"
     a: "25MB. A PDF that is already hosted online is opened by its URL instead, so its size is whatever the host serves. Uploaded files are deleted on the same clock as the link they belong to, which is 90 days after the last time anyone opened it."
 ---

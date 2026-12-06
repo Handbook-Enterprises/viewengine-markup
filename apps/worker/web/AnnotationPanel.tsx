@@ -1,4 +1,5 @@
 import { Menu } from '@base-ui/react/menu';
+import { PeekSheet } from '@ext/components/BottomSheet';
 import { MentionText } from '@ext/components/MentionText';
 import { PriorityBadge } from '@ext/components/PriorityPicker';
 import { SuggestionDiff } from '@ext/components/SelectionEdit';
@@ -6,23 +7,24 @@ import { StatusDot } from '@ext/components/StatusDot';
 import { buildMarkdownExport, defaultExportFilename, downloadMarkdown } from '@ext/lib/export-text';
 import { geist } from '@ext/lib/geist';
 import {
-  annotationPanelOpen,
   areas,
-  commentFilter,
-  copyText,
-  focusedAnnotationId,
-  getCommentStatus,
+  copyOpenAnnotations,
   getReplies,
+  inspects,
+  openAnnotationTotal,
   operations,
   rootComments,
-  STATUS_LABELS,
   setOpStatus,
-  showAnnotationPanel,
-  toast,
-} from '@ext/lib/state';
+} from '@ext/lib/ops';
+import { fileUrl } from '@ext/lib/share';
+import { getCommentStatus, STATUS_LABELS } from '@ext/lib/status-ui';
 import { timeAgo } from '@ext/lib/time';
-import type { CommentOp, CommentStatus, DeviceMode, DrawOp } from '@ext/lib/types';
-import { cn, isSettled } from '@marklayer/types';
+import { copyText, toast } from '@ext/lib/toasts';
+import type { CommentOp, CommentStatus, DeviceMode } from '@ext/lib/types';
+import { isUploadPath } from '@marklayer/brand/links';
+import { isClosed } from '@marklayer/types/ops';
+import { cn } from '@marklayer/ui/cn';
+import { signal } from '@preact/signals';
 import {
   BoxSelect,
   Check,
@@ -30,34 +32,37 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ClipboardCopy,
-  Columns3,
-  Download,
+  Ellipsis,
   MessageSquare,
   Replace,
+  SquareDashedMousePointer,
   TextSelect,
   Type,
   X,
 } from 'lucide-preact';
-import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { tinykeys } from 'tinykeys';
 import { AnnotationDetail } from './AnnotationDetail';
 import { capture } from './analytics';
-import { type AnnotationItem, itemAnchor, itemLabel } from './annotationItems';
-import { DEVICE_ICONS, DEVICE_LABELS } from './shared';
-import { showBoard } from './signals';
+import { type AnnotationItem, itemAnchor, itemLabel, opBody, opLabel } from './annotationItems';
+import { DOCKED_ANNOTATION_WIDTH, DockedPanel, PANEL_SIDEBAR, PANEL_TRANSITION } from './DockedPanel';
+import { buildExportData } from './export-data';
+import { IntroComposerSlot, IntroVideo, introComposerOpen, intros } from './IntroVideo';
+import { pageUrl } from './projects';
+import { ReviewSection } from './ReviewPanel';
+import { DEVICE_ICONS, DEVICE_LABELS, menuItem } from './shared';
+import { annotationPanelOpen, commentFilter, focusedAnnotationId, showAnnotationPanel } from './ui-state';
+import { setBoardOpen } from './viewer-actions';
+import { compactChrome, isReadonly, opMatchesDevice } from './viewer-state';
+import { useViewerFrame } from './viewerFrame';
+
+/** One export at a time: a long PDF takes seconds, and a second click would race the first. */
+const fileExporting = signal(false);
 
 /** What an export writes: the live page's ops, plus every other page when this is a project. */
-export interface ExportData {
-  ops: DrawOp[];
-  url?: string;
-  pages?: { url: string | null; ops: DrawOp[] }[];
-}
 
 interface BodyProps {
-  onScrollTo: (x: number, y: number) => void;
-  getExportData?: () => ExportData;
+  onScrollTo: (y: number) => void;
 }
 
 /** The row offers one action, not a menu; this is where it goes next. */
@@ -104,6 +109,52 @@ function DeviceBadge({ device }: { device?: DeviceMode }) {
 }
 
 /**
+ * A row's one status step, out of sight until the row is hovered or focused —
+ * then it takes the meta cluster's place, the way Mail swaps a date for actions.
+ * A coarse pointer has no hover to find it with, so there it sits under the text.
+ */
+function QuickAction({ label, onClick }: { label: string; onClick: () => void }) {
+  // Always on show under a finger, so a view-only session gets none at all:
+  // the room would refuse the write after the row had already shown it done.
+  if (isReadonly.value) return null;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      class={cn(
+        geist.actionBtn,
+        geist.ctlIdle,
+        'absolute right-4 top-2.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+        'transition-[opacity,background-color,color]',
+        'pointer-coarse:opacity-100 pointer-coarse:top-auto pointer-coarse:bottom-2.5 pointer-coarse:right-auto pointer-coarse:left-4',
+      )}
+    >
+      {label}
+    </button>
+  );
+}
+
+/** Right side of a row's first line; steps aside for `QuickAction`. */
+const rowMeta =
+  'flex shrink-0 items-center gap-2 transition-opacity duration-150 group-hover:opacity-0 pointer-fine:group-focus-within:opacity-0';
+
+const rowButton =
+  'w-full text-left px-4 py-3 bg-transparent border-none cursor-pointer transition-colors duration-100 hover:bg-(--ds-gray-alpha-100)';
+
+/** A row that carries a `QuickAction`: room beneath the text for it on touch. */
+const actionRow = () => cn(rowButton, !isReadonly.value && 'pointer-coarse:pb-10');
+
+function ReplyCount({ n }: { n: number }) {
+  if (n === 0) return null;
+  return (
+    <span class="text-meta text-(--ds-gray-900) inline-flex items-center gap-1 tabular-nums">
+      <MessageSquare size={11} aria-hidden="true" />
+      {n}
+    </span>
+  );
+}
+
+/**
  * A comment in the list: identity, triage at a glance, and the first two lines.
  * Everything else — replies, assignee, context, the reply box — lives one click
  * away in the detail view, so the list stays scannable at 340px.
@@ -112,20 +163,15 @@ function CommentRow({ op, onOpen }: { op: CommentOp; onOpen: () => void }) {
   const status = getCommentStatus(op);
   const replies = getReplies(op.id);
   const resolved = status === 'resolved';
-  const settled = isSettled(status);
+  const closed = isClosed(status);
 
   return (
-    <div class="border-b border-(--ds-gray-alpha-400)">
-      <button
-        type="button"
-        onClick={onOpen}
-        class="w-full text-left px-4 pt-3 pb-2 bg-transparent border-none cursor-pointer
-               transition-colors duration-100 hover:bg-(--ds-gray-alpha-100)"
-      >
-        <div class="flex items-center gap-2 mb-1.5">
+    <div class="group relative border-b border-(--ds-gray-alpha-400)">
+      <button type="button" onClick={onOpen} class={actionRow()}>
+        <div class="flex items-center gap-2 h-5 mb-1">
           <div
             class="w-5 h-5 rounded-full text-white text-mini font-medium tabular-nums grid place-items-center shrink-0"
-            style={{ background: settled ? 'var(--ds-gray-700)' : op.color }}
+            style={{ background: closed ? 'var(--ds-gray-700)' : op.color }}
           >
             {status === 'approved' ? (
               <CheckCheck size={11} strokeWidth={2} aria-hidden="true" />
@@ -136,35 +182,34 @@ function CommentRow({ op, onOpen }: { op: CommentOp; onOpen: () => void }) {
             )}
           </div>
           <span class="text-meta text-(--ds-gray-1000) font-semibold flex-1 truncate">{op.author || 'Anonymous'}</span>
-          {op.priority && <PriorityBadge priority={op.priority} />}
-          <DeviceBadge device={op.device} />
-          <StatusBadge status={status} />
-          <span class="text-meta text-(--ds-gray-900) tabular-nums">{timeAgo(op.ts)}</span>
+          <span class={rowMeta}>
+            {op.priority && <PriorityBadge priority={op.priority} />}
+            <DeviceBadge device={op.device} />
+            {/* Open is the resting state; only a change from it is news. */}
+            {status !== 'open' && <StatusBadge status={status} />}
+            <ReplyCount n={replies.length} />
+            <span class="text-meta text-(--ds-gray-900) tabular-nums">{timeAgo(op.ts)}</span>
+          </span>
         </div>
         <p
           class="text-ui text-(--ds-gray-1000) leading-relaxed m-0 line-clamp-2"
-          style={{ textDecoration: settled ? 'line-through' : 'none', opacity: settled ? 0.5 : 1 }}
+          style={{ textDecoration: closed ? 'line-through' : 'none', opacity: closed ? 0.5 : 1 }}
         >
           <MentionText text={op.text} mentions={op.mentions} />
         </p>
       </button>
-      <div class="flex items-center gap-3 px-4 pb-2.5">
-        {replies.length > 0 && (
-          <span class="text-meta text-(--ds-gray-900) flex items-center gap-1 font-medium">
-            <MessageSquare size={11} aria-hidden="true" />
-            {replies.length}
-          </span>
-        )}
-        <button
-          type="button"
-          onClick={() => setOpStatus(op.id, STATUS_CYCLE[status])}
-          class={cn(geist.actionBtn, geist.ctlIdle)}
-        >
-          {STATUS_ACTIONS[status]}
-        </button>
-      </div>
+      <QuickAction label={STATUS_ACTIONS[status]} onClick={() => setOpStatus(op.id, STATUS_CYCLE[status])} />
     </div>
   );
+}
+
+const DESKTOP_LINE = 'Drawing and the other tools need a desktop. Open this link there to annotate.';
+
+/** The empty list's one line of help, true for whoever is reading it: a key on a desktop, a button on a phone, nothing when they cannot write. */
+function emptyHint(): string {
+  if (isReadonly.value) return 'This link is view-only.';
+  if (compactChrome.value) return `Tap Comment in the bar to add one. ${DESKTOP_LINE}`;
+  return 'Use the comment tool (C) to add one';
 }
 
 const STATUS_VALUES = ['open', 'in_progress', 'resolved', 'approved'] as const satisfies readonly CommentStatus[];
@@ -274,20 +319,115 @@ function StatusFilterMenu({
   );
 }
 
-function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
+/**
+ * Every export and the board, behind one control. Four bare glyphs in a row
+ * asked the reader to decode each one; a menu names them and costs one click.
+ */
+function PanelMenu({
+  onCopyForAi,
+  onCopy,
+  onDownload,
+  onDownloadFile,
+}: {
+  onCopyForAi: () => void;
+  onCopy: () => void;
+  onDownload: () => void;
+  /** Absent unless the link annotates an uploaded file. */
+  onDownloadFile?: () => void;
+}) {
+  const noneOpen = openAnnotationTotal.value === 0;
+  return (
+    <Menu.Root>
+      <Menu.Trigger aria-label="More actions" title="More actions" className={cn(geist.ctl, geist.ctlIdle)}>
+        <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-2147483647">
+          <Menu.Popup className={cn(geist.surface, 'min-w-56 p-1 flex flex-col gap-px')}>
+            <Menu.Item className={menuItem} onClick={onCopyForAi} disabled={noneOpen}>
+              {noneOpen ? 'Nothing open to copy for AI' : 'Copy open annotations for AI'}
+            </Menu.Item>
+            <Menu.Item className={menuItem} onClick={onCopy}>
+              Copy as Markdown
+            </Menu.Item>
+            <Menu.Item className={menuItem} onClick={onDownload}>
+              Download Markdown
+            </Menu.Item>
+            {onDownloadFile && (
+              <Menu.Item className={menuItem} onClick={onDownloadFile} disabled={fileExporting.value}>
+                {fileExporting.value ? 'Preparing annotated file…' : 'Download annotated file'}
+              </Menu.Item>
+            )}
+            <Menu.Separator className={cn(geist.divider, 'my-1 -mx-1')} />
+            {!isReadonly.value && (
+              <Menu.Item className={menuItem} onClick={() => (introComposerOpen.value = true)}>
+                {intros.value.length ? 'Record a new intro version' : 'Pin an intro video'}
+              </Menu.Item>
+            )}
+            <Menu.Item className={menuItem} onClick={() => setBoardOpen({ open: true, via: 'panel' })}>
+              Open board
+              <kbd class="ml-auto font-sans text-meta text-(--ds-gray-900)">⌘B</kbd>
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
+
+function AnnotationPanelBody(props: BodyProps) {
+  return (
+    <>
+      <IntroComposerSlot />
+      <AnnotationPanelView {...props} />
+    </>
+  );
+}
+
+function AnnotationPanelView({ onScrollTo }: BodyProps) {
+  const {
+    meta: { frameRef },
+  } = useViewerFrame();
   const buildExport = () => {
-    const data = getExportData?.() ?? { ops: operations.value };
-    return buildMarkdownExport(data.ops, { url: data.url, pages: data.pages });
+    const data = buildExportData();
+    return buildMarkdownExport(data.ops, {
+      url: data.url,
+      pages: data.pages,
+      fileUrl,
+    });
   };
   // No capture here: `copyText` counts every clipboard hand-off, success and failure alike.
   const handleCopy = () => copyText(buildExport(), 'Markdown copied');
 
+  const handleCopyForAi = () => {
+    const data = buildExportData();
+    // A project panel exports every page; the prompt is for the page on screen.
+    copyOpenAnnotations({ ops: operations.value, url: data.url });
+  };
+
   const handleDownload = () => {
     const md = buildExport();
-    const data = getExportData?.() ?? { ops: operations.value };
+    const data = buildExportData();
     downloadMarkdown(md, defaultExportFilename(data.url));
     capture('export_completed', { format: 'markdown', ops: operations.value.length });
     toast('Markdown exported', { type: 'success' });
+  };
+
+  const handleDownloadFile = async () => {
+    if (fileExporting.peek()) return;
+    fileExporting.value = true;
+    const ops = operations.value.filter(opMatchesDevice);
+    try {
+      const { exportAnnotatedFile } = await import('./doc-export');
+      const { format } = await exportAnnotatedFile({ frame: frameRef.current, url: pageUrl.value, ops });
+      capture('export_completed', { format, ops: ops.length });
+      toast(format === 'pdf' ? 'Annotated PDF exported' : 'Annotated PNG exported', { type: 'success' });
+    } catch (error) {
+      capture('export_failed', { format: 'file', reason: error instanceof Error ? error.message : 'unknown' });
+      toast('Could not export the annotated file', { type: 'error' });
+    } finally {
+      fileExporting.value = false;
+    }
   };
 
   const allOps = operations.value;
@@ -320,6 +460,7 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
   }
   const areaList = areas.value;
   for (const op of areaList) items.push({ kind: 'area', op });
+  for (const op of inspects.value) items.push({ kind: 'inspect', op });
   items.sort((a, b) => itemAnchor(a).y - itemAnchor(b).y);
 
   // A focused annotation that was deleted, or filtered out from under the view,
@@ -331,14 +472,12 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
     if (focusIndex === -1 || items.length < 2) return;
     const next = items[(focusIndex + delta + items.length) % items.length];
     focusedAnnotationId.value = next.op.id;
-    const { x, y } = itemAnchor(next);
-    onScrollTo(x, y);
+    onScrollTo(itemAnchor(next).y);
   };
 
   const open = (item: AnnotationItem) => {
     focusedAnnotationId.value = item.op.id;
-    const { x, y } = itemAnchor(item);
-    onScrollTo(x, y);
+    onScrollTo(itemAnchor(item).y);
     capture('annotation_focused', { kind: item.kind });
   };
 
@@ -347,13 +486,10 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
   const stepRef = useRef(step);
   stepRef.current = step;
   useEffect(() => {
-    const editable = (target: EventTarget | null) =>
-      target instanceof HTMLElement &&
-      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
     const move = (delta: number) => (e: KeyboardEvent) => {
       // Bare j/k would shadow a tool shortcut at rest, so they only bind while a
       // detail is actually open — which is also the only time stepping means anything.
-      if (!focusedAnnotationId.peek() || editable(e.target)) return;
+      if (!focusedAnnotationId.peek()) return;
       e.preventDefault();
       stepRef.current(delta);
     };
@@ -414,57 +550,23 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
 
   const threadCount = rootComments.value.length;
   const filters = filterOptions({ counts: statusCounts, active: filter, total: threadCount });
+  const totalCount = threadCount + textCount + selectionCount + areaList.length;
 
   return (
     <>
-      {/* Header */}
       <div class="px-4 py-3 border-b border-(--ds-gray-alpha-400) shrink-0">
         <div class="flex items-center justify-between gap-2">
-          {/* One line, always. The per-status tallies that used to run on here are
-              the filter tabs below now; keeping both wrapped the summary onto a
-              second line that ran under the icon row and shoved the tabs down. */}
-          <div class="min-w-0">
-            <h2 class="text-body font-semibold text-(--ds-gray-1000) m-0 tracking-ui">Comments</h2>
-            <span class="block truncate text-meta text-(--ds-gray-900)">
-              {threadCount} thread{threadCount !== 1 ? 's' : ''}
-              {textCount > 0 && ` · ${textCount} text`}
-              {selectionCount > 0 && ` · ${selectionCount} selection`}
-              {areaList.length > 0 && ` · ${areaList.length} area`}
-            </span>
-          </div>
+          <h2 class="flex items-baseline gap-2 text-body font-semibold text-(--ds-gray-1000) m-0 tracking-ui">
+            Comments
+            <span class="text-ui font-normal text-(--ds-gray-900) tabular-nums">{totalCount}</span>
+          </h2>
           <div class="flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                // The board is the same annotations in another arrangement, so it
-                // replaces the panel rather than stacking over it.
-                showAnnotationPanel.value = false;
-                showBoard.value = true;
-              }}
-              title="Open the board (⌘B)"
-              aria-label="Open the board"
-              class={cn(geist.ctl, geist.ctlIdle)}
-            >
-              <Columns3 size={16} strokeWidth={1.5} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={handleCopy}
-              title="Copy comments + selections as Markdown"
-              aria-label="Copy comments and selections as Markdown"
-              class={cn(geist.ctl, geist.ctlIdle)}
-            >
-              <ClipboardCopy size={16} strokeWidth={1.5} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={handleDownload}
-              title="Download Markdown (.md)"
-              aria-label="Download Markdown"
-              class={cn(geist.ctl, geist.ctlIdle)}
-            >
-              <Download size={16} strokeWidth={1.5} aria-hidden="true" />
-            </button>
+            <PanelMenu
+              onCopyForAi={handleCopyForAi}
+              onCopy={handleCopy}
+              onDownload={handleDownload}
+              onDownloadFile={isUploadPath(pageUrl.value) ? handleDownloadFile : undefined}
+            />
             <button
               type="button"
               onClick={() => (showAnnotationPanel.value = false)}
@@ -486,8 +588,9 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
         )}
       </div>
 
-      {/* List */}
-      <div class="flex-1 overflow-y-auto">
+      <div class="flex-1 overflow-y-auto overscroll-contain">
+        <IntroVideo />
+        <ReviewSection />
         {/* A filtered-out list is not an empty room. Saying "no comments yet" over
             a room that has them, with no way back, is the panel lying to itself. */}
         {items.length === 0 && (
@@ -496,7 +599,7 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
             {filter === 'all' ? (
               <>
                 <span class="text-ui font-medium text-(--ds-gray-1000)">No comments yet</span>
-                <span class="text-meta text-(--ds-gray-900) leading-snug">Use the comment tool (C) to add one</span>
+                <span class="text-meta text-(--ds-gray-900) leading-snug">{emptyHint()}</span>
               </>
             ) : (
               <>
@@ -524,17 +627,12 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
             const { op } = item;
             const w = Math.abs(op.endX - op.startX);
             const h = Math.abs(op.endY - op.startY);
-            const areaResolved = op.status === 'resolved';
+            const areaStatus = getCommentStatus(op);
+            const areaResolved = isClosed(areaStatus);
             return (
-              <div key={op.id} class="border-b border-(--ds-gray-alpha-400)">
-                <button
-                  type="button"
-                  class="w-full text-left px-4 py-3
-                         bg-transparent cursor-pointer transition-colors duration-100
-                         hover:bg-(--ds-gray-alpha-100)"
-                  onClick={() => open(item)}
-                >
-                  <div class="flex items-center gap-2 mb-1">
+              <div key={op.id} class="group relative border-b border-(--ds-gray-alpha-400)">
+                <button type="button" class={actionRow()} onClick={() => open(item)}>
+                  <div class="flex items-center gap-2 h-5 mb-1">
                     <BoxSelect
                       size={12}
                       strokeWidth={1.5}
@@ -542,8 +640,10 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
                       aria-hidden="true"
                     />
                     <span class="text-meta text-(--ds-gray-900) font-medium flex-1">Area</span>
-                    <DeviceBadge device={op.device} />
-                    {areaResolved && <StatusBadge status="resolved" />}
+                    <span class={rowMeta}>
+                      <DeviceBadge device={op.device} />
+                      {areaStatus !== 'open' && <StatusBadge status={areaStatus} />}
+                    </span>
                   </div>
                   {op.comment ? (
                     <p
@@ -562,15 +662,31 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
                     {Math.round(w)} × {Math.round(h)} px
                   </p>
                 </button>
-                <div class="flex items-center gap-3 px-4 pb-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setOpStatus(op.id, areaResolved ? 'open' : 'resolved')}
-                    class={cn(geist.actionBtn, geist.ctlIdle)}
-                  >
-                    {areaResolved ? 'Reopen' : 'Resolve'}
-                  </button>
-                </div>
+                <QuickAction
+                  label={areaResolved ? 'Reopen' : 'Resolve'}
+                  onClick={() => setOpStatus(op.id, areaResolved ? 'open' : 'resolved')}
+                />
+              </div>
+            );
+          }
+
+          if (item.kind === 'inspect') {
+            const { op } = item;
+            const status = getCommentStatus(op);
+            return (
+              <div key={op.id} class="group relative border-b border-(--ds-gray-alpha-400)">
+                <button type="button" class={actionRow()} onClick={() => open(item)}>
+                  <div class="flex items-center gap-2 h-5 mb-1">
+                    <SquareDashedMousePointer size={12} strokeWidth={1.5} color={op.color} aria-hidden="true" />
+                    <span class="text-meta text-(--ds-gray-900) font-medium flex-1">{opLabel(op)}</span>
+                    <span class={rowMeta}>
+                      <DeviceBadge device={op.device} />
+                      {status !== 'open' && <StatusBadge status={status} />}
+                    </span>
+                  </div>
+                  <p class="text-meta text-(--ds-gray-1000) m-0 line-clamp-2 leading-relaxed">{opBody(op)}</p>
+                </button>
+                <QuickAction label={STATUS_ACTIONS[status]} onClick={() => setOpStatus(op.id, STATUS_CYCLE[status])} />
               </div>
             );
           }
@@ -578,19 +694,13 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
           if (item.kind === 'selection') {
             const { op } = item;
             const selStatus = getCommentStatus(op);
-            const selResolved = selStatus === 'resolved' || selStatus === 'dismissed';
+            const selResolved = isClosed(selStatus);
             const selReplies = getReplies(op.id);
             const SelIcon = op.suggestion ? Replace : TextSelect;
             return (
-              <div key={op.id} class="border-b border-(--ds-gray-alpha-400)">
-                <button
-                  type="button"
-                  class="w-full text-left px-4 pt-3 pb-2
-                         bg-transparent border-none cursor-pointer transition-colors duration-100
-                         hover:bg-(--ds-gray-alpha-100)"
-                  onClick={() => open(item)}
-                >
-                  <div class="flex items-center gap-2 mb-1.5">
+              <div key={op.id} class="group relative border-b border-(--ds-gray-alpha-400)">
+                <button type="button" class={actionRow()} onClick={() => open(item)}>
+                  <div class="flex items-center gap-2 h-5 mb-1">
                     <SelIcon
                       size={12}
                       strokeWidth={1.5}
@@ -600,10 +710,13 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
                     <span class="text-meta text-(--ds-gray-1000) font-semibold flex-1 truncate">
                       {op.author || 'Anonymous'}
                     </span>
-                    {op.priority && <PriorityBadge priority={op.priority} />}
-                    <DeviceBadge device={op.device} />
-                    <StatusBadge status={selStatus} />
-                    <span class="text-meta text-(--ds-gray-900) tabular-nums">{timeAgo(op.ts)}</span>
+                    <span class={rowMeta}>
+                      {op.priority && <PriorityBadge priority={op.priority} />}
+                      <DeviceBadge device={op.device} />
+                      {selStatus !== 'open' && <StatusBadge status={selStatus} />}
+                      <ReplyCount n={selReplies.length} />
+                      <span class="text-meta text-(--ds-gray-900) tabular-nums">{timeAgo(op.ts)}</span>
+                    </span>
                   </div>
                   {op.suggestion ? (
                     <SuggestionDiff text={op.text} suggestion={op.suggestion} resolved={selResolved} />
@@ -624,21 +737,10 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
                     </p>
                   )}
                 </button>
-                <div class="flex items-center gap-3 px-4 pb-2.5">
-                  {selReplies.length > 0 && (
-                    <span class="text-meta text-(--ds-gray-900) flex items-center gap-1 font-medium">
-                      <MessageSquare size={11} aria-hidden="true" />
-                      {selReplies.length}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setOpStatus(op.id, STATUS_CYCLE[selStatus])}
-                    class={cn(geist.actionBtn, geist.ctlIdle)}
-                  >
-                    {STATUS_ACTIONS[selStatus]}
-                  </button>
-                </div>
+                <QuickAction
+                  label={STATUS_ACTIONS[selStatus]}
+                  onClick={() => setOpStatus(op.id, STATUS_CYCLE[selStatus])}
+                />
               </div>
             );
           }
@@ -648,12 +750,10 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
             <button
               key={op.id}
               type="button"
-              class="w-full text-left px-4 py-3 border-b border-(--ds-gray-alpha-400)
-                     bg-transparent cursor-pointer transition-colors duration-100
-                     hover:bg-(--ds-gray-alpha-100)"
+              class={cn(rowButton, 'border-b border-solid border-x-0 border-t-0 border-(--ds-gray-alpha-400)')}
               onClick={() => open(item)}
             >
-              <div class="flex items-center gap-2 mb-1">
+              <div class="flex items-center gap-2 h-5 mb-1">
                 <Type size={12} strokeWidth={1.5} color={op.color} aria-hidden="true" />
                 <span class="text-meta text-(--ds-gray-900) font-medium flex-1">Text</span>
                 <DeviceBadge device={op.device} />
@@ -664,55 +764,30 @@ function AnnotationPanelBody({ onScrollTo, getExportData }: BodyProps) {
             </button>
           );
         })}
+
+        {/* The phone draws nothing: say where the rest of the toolbar lives, once, under the list. */}
+        {items.length > 0 && compactChrome.value && !isReadonly.value && (
+          <p class="px-4 py-3 m-0 text-meta text-(--ds-gray-900) leading-snug">{DESKTOP_LINE}</p>
+        )}
       </div>
     </>
   );
 }
 
-export const PANEL_BASE = cn(geist.surface, 'flex flex-col overflow-hidden');
+/** Half the screen: the thread, and the page it is about still in view above it. */
+const SHEET_PEEK = 0.55;
 
-/**
- * The desktop panels as flush sidebars: square, hard against the window edge, and
- * separated from the frame by one inner hairline rather than an all-round shadow —
- * a panel welded to an edge has no side for a shadow to fall on. Layered above the
- * toolbar (z-2147483646) so a sidebar covers it instead of being covered by it.
- */
-export const PANEL_SIDEBAR = cn(
-  'absolute inset-y-0 z-2147483647 flex flex-col overflow-hidden bg-(--ds-background-100)',
-);
-export const PANEL_TRANSITION = 'transition-[opacity,translate] duration-300 ease-ml-spring';
-
-/** Width of the docked variant, and the `m-3` gutters around it. The viewer subtracts
- *  both when auto-fitting a device frame, since a docked panel takes real width from it. */
-export const DOCKED_ANNOTATION_WIDTH = 340;
-export const DOCK_GUTTER = 24;
-
-/**
- * A panel docked beside the device frame (rather than overlaid on it), shared
- * by the annotation panel and the viewer's info panel so the collapse trick —
- * width-to-0 with `!mx-0 !p-0 !border-0` to erase the gutter — lives once.
- */
-export function DockedPanel({
-  visible,
-  width,
-  children,
-}: {
-  visible: boolean;
-  width: number;
-  children: ComponentChildren;
-}) {
+/** The panel on a phone: a sheet over the page rather than a column beside it. */
+export function AnnotationSheet(props: BodyProps) {
   return (
-    <div
-      class={cn(
-        'shrink-0 m-3 rounded-xl',
-        PANEL_TRANSITION,
-        PANEL_BASE,
-        visible ? 'opacity-100' : 'opacity-0 !mx-0 !p-0 !border-0',
-      )}
-      style={{ width: visible ? width : 0 }}
+    <PeekSheet
+      open={annotationPanelOpen.value}
+      onOpenChange={(open) => (showAnnotationPanel.value = open)}
+      label="Comments"
+      peek={SHEET_PEEK}
     >
-      {children}
-    </div>
+      <AnnotationPanelBody {...props} />
+    </PeekSheet>
   );
 }
 
@@ -722,10 +797,11 @@ export function AnnotationPanel(props: BodyProps) {
     <div
       class={cn(
         PANEL_SIDEBAR,
-        'right-0 w-[340px] border-l border-(--ds-gray-alpha-400)',
+        'right-0 border-l border-(--ds-gray-alpha-400)',
         PANEL_TRANSITION,
         visible ? 'opacity-100 translate-x-0' : 'opacity-0 translate-x-4 pointer-events-none',
       )}
+      style={{ width: DOCKED_ANNOTATION_WIDTH }}
     >
       <AnnotationPanelBody {...props} />
     </div>

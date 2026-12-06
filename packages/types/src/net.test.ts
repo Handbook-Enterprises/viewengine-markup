@@ -29,12 +29,17 @@ describe('isPrivateAddress', () => {
 });
 
 describe('isBlockedHost', () => {
-  test.each(['localhost', 'metadata.google.internal', 'foo.internal', 'printer.local', '127.0.0.1', '[::1]'])(
-    '%s is blocked',
-    (host) => {
-      expect(isBlockedHost(host)).toBe(true);
-    },
-  );
+  test.each([
+    'localhost',
+    'metadata.google.internal',
+    'foo.internal',
+    'printer.local',
+    'app.localhost',
+    '127.0.0.1',
+    '[::1]',
+  ])('%s is blocked', (host) => {
+    expect(isBlockedHost(host)).toBe(true);
+  });
 
   test.each(['iot450.com', 'example.com', 'localhost.example.com'])('%s is allowed', (host) => {
     expect(isBlockedHost(host)).toBe(false);
@@ -54,8 +59,40 @@ describe('parseFetchableUrl', () => {
     ['file:///etc/passwd', 'scheme'],
     ['javascript:alert(1)', 'scheme'],
     ['http://169.254.169.254/latest/meta-data/', 'blocked'],
+    // IPv6 literals wrapping a private IPv4. WHATWG URL rewrites the dotted tail
+    // to hex (`[::ffff:a9fe:a9fe]`), so the guard must judge the embedded bits.
+    ['http://[::ffff:169.254.169.254]/', 'blocked'],
+    ['http://[::ffff:127.0.0.1]/', 'blocked'],
+    ['http://[::ffff:10.0.0.1]/', 'blocked'],
+    ['http://[::ffff:192.168.1.1]/', 'blocked'],
+    ['http://[::ffff:100.64.0.1]/', 'blocked'],
+    ['http://[0:0:0:0:0:ffff:172.16.0.1]/', 'blocked'],
+    ['http://[64:ff9b::a9fe:a9fe]/', 'blocked'], // NAT64 well-known prefix
+    ['http://[64:ff9b::10.0.0.1]/', 'blocked'],
+    ['http://[::127.0.0.1]/', 'blocked'], // IPv4-compatible (deprecated)
+    ['http://[2002:a9fe:a9fe::]/', 'blocked'], // 6to4
+    ['http://[2002:c0a8:101::1]/', 'blocked'],
   ];
   test.each(rejected)('rejects %s as %s', (raw, reason) => {
     expect(parseFetchableUrl(raw)).toEqual({ ok: false, reason });
+  });
+
+  test.each([
+    'http://[2606:4700::1111]/',
+    'http://[::ffff:8.8.8.8]/',
+    'http://[64:ff9b::808:808]/',
+    'http://[2002:808:808::1]/',
+  ])('allows public IPv6 %s', (raw) => {
+    expect(parseFetchableUrl(raw).ok).toBe(true);
+  });
+
+  // Every path that fetches on a stranger's behalf names itself, so none can be pointed back at this origin.
+  test('refuses our own origin only when the caller names it', () => {
+    expect(parseFetchableUrl('https://marklayer.app/s/abc', { self: 'https://MarkLayer.app' })).toEqual({
+      ok: false,
+      reason: 'self',
+    });
+    expect(parseFetchableUrl('https://marklayer.app/s/abc').ok).toBe(true);
+    expect(parseFetchableUrl('https://example.com/', { self: 'https://marklayer.app' }).ok).toBe(true);
   });
 });

@@ -1,9 +1,23 @@
-import { operations, toast as showToast } from '@ext/lib/state';
+import { operations } from '@ext/lib/ops';
+import { pageErrors } from '@ext/lib/page-errors';
+import { peers } from '@ext/lib/presence';
+import { uploadFile } from '@ext/lib/share';
+import { toast as showToast } from '@ext/lib/toasts';
 import type { DrawOp } from '@ext/lib/types';
-import { postBody, postJson, uploadPath, uploadResponseSchema } from '@marklayer/types';
-import { signal } from '@preact/signals';
+import { DEFAULT_WIDTH, uploadPath } from '@marklayer/brand/links';
+import { postBody, postJson } from '@marklayer/types/http';
+import { transcribeResponseSchema } from '@marklayer/types/uploads';
+import { batch, signal } from '@preact/signals';
 import { nanoid } from 'nanoid';
+import { CLAUDE_APP_ADVICE, isClaudeAppUrl } from '../shared/claude-app';
+import { unwrapSafeLink } from '../shared/safe-link';
 import { capture } from './analytics';
+import { findPageIndex, normalizePageUrl } from './pageMatch';
+import { iframeScrollY } from './viewer-state';
+
+export type UploadKind = 'pdf' | 'image' | 'html';
+/** What analytics calls an upload. A zip rides the HTML tab but is counted as its own kind. */
+export type OpenedKind = UploadKind | 'zip';
 
 export interface ProjectPage {
   id: string;
@@ -28,7 +42,7 @@ export const pageUrl = signal('');
 export const originalWidth = signal(0);
 
 /** Fetch a project's page list + ops. Returns null on failure. */
-export async function loadProject(
+async function loadProject(
   id: string,
 ): Promise<{ pages: ProjectPage[]; createdAt: number | null; expiresAt: number | null } | null> {
   try {
@@ -49,37 +63,149 @@ export async function loadProject(
   }
 }
 
-/** Persist a project's page-id list. */
-export async function saveProject(id: string, pageIds: string[]): Promise<boolean> {
+async function saveProject(id: string, pageIds: string[]): Promise<boolean> {
   const res = await postJson(`${API_BASE}p/${id}`, { pageIds });
   return res?.ok ?? false;
 }
 
-/** Uploads a screenshot (or other supported file) for a comment attachment. Returns its upload id, or null on failure. */
-export async function uploadFile(file: File | Blob): Promise<string | null> {
-  const res = await postBody('/f', file, file.type || 'application/octet-stream');
-  if (!res?.ok) {
-    capture('attachment_upload_failed', { reason: res ? `http_${res.status}` : 'network' });
-    return null;
-  }
-  const parsed = uploadResponseSchema.safeParse(await res.json());
-  if (!parsed.success) {
-    capture('attachment_upload_failed', { reason: 'malformed_response' });
-    return null;
-  }
-  return parsed.data.id;
+/** Recorded camera and screen clips; `kind=video` keeps the server from storing them as audio. */
+export const uploadVideo = (file: File | Blob): Promise<string | null> => uploadFile(file, { kind: 'video' });
+
+/** A video note's transcript, cut from the audio track recorded beside it, which goes up in the call itself. */
+export async function transcribeVideo({ id, audio }: { id: string; audio: Blob }): Promise<string | null> {
+  const res = await postBody(`${uploadPath(id)}/transcribe`, audio, audio.type || 'application/octet-stream');
+  if (!res?.ok) return null;
+  const parsed = transcribeResponseSchema.safeParse(await res.json());
+  return parsed.success ? parsed.data.text : null;
 }
 
-/** Where `uploadFile`'s id serves back from — relative, since the web app already runs on that origin. */
-export function fileUrl(id: string): string {
-  return uploadPath(id);
+/** Writes a room's row. The one place that names what a row is made of. */
+export async function saveRoom({
+  id,
+  ops,
+  url,
+  width,
+}: {
+  id: string;
+  ops: DrawOp[];
+  url: string;
+  width: number;
+}): Promise<boolean> {
+  const res = await postJson(`${API_BASE}${id}`, { ops, url, width });
+  return res?.ok ?? false;
 }
 
-/** Create an empty annotation row for a URL and return its id. */
-export async function createAnnotationFor(url: string): Promise<string | null> {
+// An empty room opens at least desktop-wide: a narrow first window would lock every reviewer into its mobile
+// layout. Rooms saved with marks keep the width they were drawn at.
+const newRoomWidth = () => Math.max(DEFAULT_WIDTH, window.innerWidth);
+
+async function createAnnotationFor(url: string): Promise<string | null> {
   const id = nanoid();
-  const res = await postJson(`${API_BASE}${id}`, { ops: [], url, width: window.innerWidth });
-  return res?.ok ? id : null;
+  return (await saveRoom({ id, ops: [], url, width: newRoomWidth() })) ? id : null;
+}
+
+/** A typed address as a fetchable URL: `example.com` means https, and an Outlook Safe Link means its target. */
+export const withScheme = (url: string): string => unwrapSafeLink(/^https?:\/\//i.test(url) ? url : `https://${url}`);
+
+/** The page list with the open page's cached ops brought up to date, before leaving it or rewriting the list. */
+const pagesWithLiveOps = () =>
+  projectPages.value.map((p, j) => (j === currentPageIdx.value ? { ...p, ops: [...operations.value] } : p));
+
+/**
+ * The one transition onto a project page: everything that belongs to the page on
+ * screen moves here together. Cached ops are copied so later mutations on either
+ * page can't bleed across. Render state follows `pageUrl` in `useRenderOutcome`.
+ */
+function activatePage(i: number) {
+  const page = projectPages.value[i];
+  if (!page) return;
+  batch(() => {
+    currentPageIdx.value = i;
+    if (annotationId.value === page.id) return;
+    annotationId.value = page.id;
+    pageUrl.value = page.url ?? '';
+    originalWidth.value = page.width ?? 0;
+    operations.value = [...page.ops];
+    iframeScrollY.value = 0;
+    peers.value = new Map();
+    // Only a proxied HTML page ever reports again, so an upload would keep the last page's errors.
+    pageErrors.value = [];
+  });
+  const url = new URL(location.href);
+  if (i === 0) url.searchParams.delete('page');
+  else url.searchParams.set('page', String(i));
+  history.replaceState(null, '', url);
+}
+
+/** Show another page of the open project, keeping the live ops of the one being left. */
+export function switchPage(i: number) {
+  if (i === currentPageIdx.value) return;
+  projectPages.value = pagesWithLiveOps();
+  activatePage(i);
+}
+
+/** Load `/p/:id` and show the page its URL selected. */
+export async function openProject(pid: string) {
+  projectLoading.value = true;
+  const data = await loadProject(pid);
+  projectLoading.value = false;
+  if (!data) {
+    showToast('Project not found or expired', { type: 'error', duration: 4000 });
+    return;
+  }
+  projectPages.value = data.pages;
+  activatePage(Math.max(0, Math.min(currentPageIdx.value, data.pages.length - 1)));
+}
+
+/** Drop a page from the open project, staying on the same page or shifting left when it was the active one. */
+export async function removeProjectPage(i: number): Promise<boolean> {
+  const pid = projectId.value;
+  if (!pid) return false;
+  const idx = currentPageIdx.value;
+  projectLoading.value = true;
+  const next = pagesWithLiveOps().filter((_, j) => j !== i);
+  projectPages.value = next;
+  activatePage(i < idx ? idx - 1 : i === idx ? Math.min(idx, next.length - 1) : idx);
+  const ok = await saveProject(
+    pid,
+    next.map((p) => p.id),
+  );
+  projectLoading.value = false;
+  return ok;
+}
+
+/** Append `url` to the open project and show it, or show the page that already has it. Null on failure. */
+export async function addProjectPage(url: string): Promise<'added' | 'existing' | null> {
+  const pid = projectId.value;
+  if (!pid || projectLoading.value) return null;
+  // The same page twice would split its annotations across two rooms.
+  const existing = findPageIndex({ pages: projectPages.value, url });
+  if (existing !== -1) {
+    switchPage(existing);
+    return 'existing';
+  }
+  projectLoading.value = true;
+  const newPageId = await createAnnotationFor(url);
+  if (!newPageId) {
+    projectLoading.value = false;
+    capture('page_open_failed', { mode: 'project_page', step: 'create_page' });
+    showToast('Failed to add page', { type: 'error' });
+    return null;
+  }
+  const next: ProjectPage[] = [...pagesWithLiveOps(), { id: newPageId, url, width: newRoomWidth(), ops: [] }];
+  projectPages.value = next;
+  const ok = await saveProject(
+    pid,
+    next.map((p) => p.id),
+  );
+  projectLoading.value = false;
+  if (!ok) {
+    capture('page_open_failed', { mode: 'project_page', step: 'save_project' });
+    showToast('Failed to save project', { type: 'error' });
+    return null;
+  }
+  switchPage(next.length - 1);
+  return 'added';
 }
 
 /**
@@ -88,53 +214,42 @@ export async function createAnnotationFor(url: string): Promise<string | null> {
  * - In single-share mode (`/s/:id`): convert to a project bundling the current + new page, redirect to `/p/:projectId`.
  * - On landing (no context): create a fresh `/s/:id` share for the new URL.
  */
-export async function navigateTo({ url, source = 'viewer' }: { url: string; source?: string }) {
+export async function navigateTo({
+  url,
+  source = 'viewer',
+  kind,
+}: {
+  url: string;
+  source?: string;
+  kind?: OpenedKind;
+}) {
+  if (isClaudeAppUrl(url)) {
+    capture('page_open_refused', { reason: 'claude-app', source });
+    showToast(`Claude artifacts only open inside claude.ai. ${CLAUDE_APP_ADVICE}`, { type: 'error', duration: 8000 });
+    return;
+  }
   const pid = projectId.value;
+  const currentUrl = pageUrl.value;
+  if (!pid && currentUrl && normalizePageUrl(currentUrl) === normalizePageUrl(url)) {
+    showToast('That page is already open', { type: 'info' });
+    return;
+  }
   // Which of the three shapes a session takes — a first page, a second page that
   // promotes a share into a project, another page on an existing project — and
   // what asked for it. Counted here because this is where every entry point lands.
-  capture('page_opened', { mode: pid ? 'project_page' : annotationId.value ? 'promoted' : 'new', source });
+  capture('page_opened', { mode: pid ? 'project_page' : annotationId.value ? 'promoted' : 'new', source, kind });
   if (pid) {
-    if (projectLoading.value) return;
-    projectLoading.value = true;
-    const newPageId = await createAnnotationFor(url);
-    if (!newPageId) {
-      projectLoading.value = false;
-      capture('page_open_failed', { mode: 'project_page', step: 'create_page' });
-      showToast('Failed to add page', { type: 'error' });
-      return;
-    }
-    const pages = projectPages.value;
-    const idx = currentPageIdx.value;
-    // Snapshot current page's live ops back into the cached list before switching
-    const snapshot = pages.map((p, j) => (j === idx ? { ...p, ops: [...operations.value] } : p));
-    const next: ProjectPage[] = [...snapshot, { id: newPageId, url, width: window.innerWidth, ops: [] }];
-    projectPages.value = next;
-    const ok = await saveProject(
-      pid,
-      next.map((p) => p.id),
-    );
-    if (!ok) {
-      projectLoading.value = false;
-      capture('page_open_failed', { mode: 'project_page', step: 'save_project' });
-      showToast('Failed to save project', { type: 'error' });
-      return;
-    }
-    currentPageIdx.value = next.length - 1;
-    const navUrl = new URL(location.href);
-    navUrl.searchParams.set('page', String(next.length - 1));
-    history.replaceState(null, '', navUrl);
-    projectLoading.value = false;
+    await addProjectPage(url);
     return;
   }
 
   // Single-share mode: promote into a project bundling current + new
   const currentId = annotationId.value;
-  const currentUrl = pageUrl.value;
   if (currentId && currentUrl) {
     projectLoading.value = true;
     // Best-effort flush of current ops so the project's first page has them on first read
-    await postJson(`${API_BASE}${currentId}`, {
+    await saveRoom({
+      id: currentId,
       ops: operations.value,
       url: currentUrl,
       width: originalWidth.value || window.innerWidth,
@@ -159,10 +274,8 @@ export async function navigateTo({ url, source = 'viewer' }: { url: string; sour
   }
 
   // Landing fallback: fresh single-page share
-  const w = window.innerWidth;
   const id = nanoid();
-  const res = await postJson(`${API_BASE}${id}`, { ops: [], url, width: w });
-  if (!res?.ok) {
+  if (!(await saveRoom({ id, ops: [], url, width: newRoomWidth() }))) {
     // Instrumented like the other two modes, so a drop at the top of the funnel
     // is a number rather than a mystery. The redirect still runs: the viewer
     // re-creates the row on save, and stranding someone on the landing page is worse.

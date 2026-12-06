@@ -1,0 +1,37 @@
+import type { Env } from '../../env';
+import { errorRelayScript } from '../../error-relay';
+import type { FetchedPage } from '../fetch';
+import type { UrlRouting } from '../rewrite';
+import { blockedNotice } from './blocked';
+import { historyGuardScript } from './history';
+import { keysScript } from './keys';
+import { linksScript } from './links';
+import { readyScript } from './ready';
+import { scrollBridgeScript } from './scroll-bridge';
+
+/**
+ * The block every proxied or uploaded page starts with, opened by its routing's own head. Order
+ * is load-bearing: `ml-ready` follows `ml-blocked` so a viewer that hears ready has already heard any refusal.
+ */
+export function injectedHead({
+  resp,
+  routing,
+  selfOrigin,
+  env,
+}: {
+  resp: FetchedPage;
+  routing: UrlRouting;
+  selfOrigin: string;
+  env: Env['Bindings'];
+}): string {
+  return [
+    routing.head,
+    errorRelayScript(selfOrigin),
+    historyGuardScript(),
+    linksScript({ selfOrigin }),
+    scrollBridgeScript({ selfOrigin }),
+    keysScript({ selfOrigin }),
+    blockedNotice({ resp, env, selfOrigin }),
+    readyScript({ selfOrigin }),
+  ].join('');
+}

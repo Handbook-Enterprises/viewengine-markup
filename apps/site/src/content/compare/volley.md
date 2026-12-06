@@ -1,6 +1,6 @@
 ---
 order: 12
-title: "Volley vs MarkLayer: Screenshot Reviews vs Live Pages"
+title: "Volley vs MarkLayer: Free Volley Alternative on Live Pages"
 description: "Volley captures a screenshot of the page and pins comments on it, from $29/month after a 30-day trial. MarkLayer annotates the live page itself, free."
 competitor: "Volley"
 competitorTagline: "a screenshot-based website feedback tool that layers pinned comments on a capture of the page, with Jira, Trello, and Slack export"
@@ -8,7 +8,7 @@ homepage: "https://meetvolley.com"
 bottomLine: "Choose MarkLayer for free annotation on the live page itself, with real-time cursors and an open-source codebase. Choose Volley if you prefer screenshot-anchored feedback with Jira/Trello export and your team fits the $29/month Pro plan."
 quote: "Volley's screenshot model has one real advantage: the capture can't change under the reviewer. The cost is that it goes stale the moment the page updates. MarkLayer anchors annotations to the live element, so the pin survives a deploy instead of pointing at an old picture."
 published: 2026-08-15
-modified: 2026-09-14
+modified: 2026-10-11
 rows:
   - feature: "Price"
     ml: "Free, no tiers"
@@ -25,11 +25,14 @@ rows:
   - feature: "Works behind logins / on staging"
     ml: "Yes. The extension overlays whatever your browser shows"
     them: "Yes. The capture includes gated pages you can see"
+  - feature: "Responsive review"
+    ml: "Desktop, tablet and mobile viewports, each with its own annotations, plus an all-devices overview"
+    them: "Responsive review mode"
   - feature: "Real-time live cursors"
     ml: "Yes"
     them: "No"
   - feature: "Integrations"
-    ml: "None. Paste the share link"
+    ml: "One-way. Posts new comments to Slack, Teams, Discord or a webhook; files single threads as Jira, Linear or GitHub issues, or Trello cards. Nothing syncs back"
     them: "Jira, Trello, Slack; webhooks on Enterprise"
   - feature: "AI coding agent access (MCP)"
     ml: "Yes. Live watch, acknowledge, resolve, reply"
@@ -47,11 +50,11 @@ chooseMl:
   - "You want an AI coding agent to work through the feedback via MCP."
 chooseThem:
   - "You want each review round frozen as a fixed capture that can never shift."
-  - "You need feedback exported into Jira or Trello as tasks."
+  - "You want an embeddable widget so customers can leave feedback inside your own product."
   - "Your team already runs on Volley's project structure and the $29/month fits."
 faq:
   - q: "Is MarkLayer a free Volley alternative?"
-    a: "Yes. MarkLayer covers visual feedback on any webpage for free with no trial period. It does not export to Jira or Trello; the share link is what you paste into your tracker."
+    a: "Yes. MarkLayer covers visual feedback on any webpage for free with no trial period. It files a single thread as a Jira, Linear or GitHub issue or a Trello card, one way, and posts new comments to Slack, but nothing syncs back."
   - q: "Does Volley have a free plan?"
     a: "No permanent free plan as of August 2026. Volley offers a 30-day trial, then Pro at $29/month (discounted from $49) with 25 projects and unlimited users, plus a custom-priced Enterprise tier."
   - q: "Screenshot-based or live-page annotation: which is better?"

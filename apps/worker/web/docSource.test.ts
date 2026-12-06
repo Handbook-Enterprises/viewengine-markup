@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { bytesUrl, frameSrc } from './docSource';
+import { bytesUrl, frameSrc, linkTarget, liveRoomUrl } from './docSource';
 
 const origin = 'https://marklayer.app';
 
@@ -25,6 +25,36 @@ describe('document source', () => {
     // Each of these would make the viewer fetch something it must never fetch.
     for (const url of ['/f/../../api/openapi.json', '/api/openapi.json', '/f/short', '/f/V1StGXR8Z5jdHi6BmyTaa/x']) {
       expect(bytesUrl({ url, origin }).startsWith('https://marklayer.app/proxy?')).toBe(true);
+    }
+  });
+});
+
+describe('liveRoomUrl', () => {
+  it("writes the room in the extension's `#ant=<width>=<id>` format, replacing the page's own hash", () => {
+    // The extension joins only on this exact shape; anything else opens the live page with no annotations.
+    expect(liveRoomUrl({ url: 'https://example.com/a?b=1#top', width: 1440, id: 'abc123' })).toBe(
+      'https://example.com/a?b=1#ant=1440=abc123',
+    );
+  });
+
+  it('falls back to a width the extension accepts before the room has reported one', () => {
+    expect(liveRoomUrl({ url: 'https://example.com/', width: 0, id: 'abc123' })).toBe(
+      'https://example.com/#ant=1280=abc123',
+    );
+  });
+});
+
+describe('linkTarget', () => {
+  const id = 'a'.repeat(21);
+
+  it("a link between a zip's pages becomes the path the viewer frames", () => {
+    expect(linkTarget({ url: `${origin}/h/${id}/docs/about.html#team`, origin })).toBe(`/h/${id}/docs/about.html`);
+    expect(linkTarget({ url: `${origin}/h/${id}/index.html`, origin })).toBe(`/h/${id}`);
+  });
+
+  it('anything else is left for the proxy to judge', () => {
+    for (const url of ['https://example.org/h/x', `${origin}/pricing`, `https://evil.example/h/${id}/a.html`]) {
+      expect(linkTarget({ url, origin })).toBe(url);
     }
   });
 });

@@ -2,7 +2,8 @@ import type { Point } from '@ext/lib/types';
 import type { ReadonlySignal, Signal } from '@preact/signals';
 import { createContext } from 'preact';
 import { useContext } from 'preact/hooks';
-import type { ExportData } from './AnnotationPanel';
+import { CLAUDE_APP_ADVICE } from '../shared/claude-app';
+import type { Firewall } from '../shared/proxy-errors';
 
 /** Why the page never rendered. One list: the signal holds it, telemetry reports it. */
 export type RenderFailure = 'timeout' | 'no-marker' | 'iframe-error' | 'firewall' | 'upstream-error';
@@ -20,6 +21,10 @@ export const FAILURE_COPY = {
     title: 'This site blocks embedding',
     body: 'Sites like YouTube, TikTok, Instagram, and X refuse to load inside other pages. The annotations are saved — install the MarkLayer extension to view them on the live site.',
   },
+  claude: {
+    title: 'Claude artifacts only open inside claude.ai',
+    body: `Claude loads an artifact with your claude.ai login, so there is nothing we can fetch. ${CLAUDE_APP_ADVICE}`,
+  },
   'upstream-error': {
     // Distinct from `firewall` on purpose: telling someone a firewall blocked us
     // when the site simply 404'd sends them arguing with their host over nothing.
@@ -31,6 +36,20 @@ export const FAILURE_COPY = {
     body: 'The page took too long, was blocked, or returned an error. The annotations are saved — try the extension on the live page, or share a different URL.',
   },
 } as const;
+
+/**
+ * What a site owner can do about a named firewall, split around the relay address
+ * the page renders between `before` and `after`.
+ */
+export const FIREWALL_ADVICE = {
+  siteground: {
+    before:
+      "Own this site? It's SiteGround's Anti-Bot AI, which runs on their servers. You can't switch it off in Site Tools or your security plugin, and it doesn't show up in your logs. SiteGround support can whitelist",
+    after: 'for you.',
+    request: ({ ip, host }: { ip: string; host: string }) =>
+      `Hi, please whitelist the IP address ${ip} from the Anti-Bot AI (sgcaptcha) challenge for ${host}. It belongs to MarkLayer, a review tool that loads my pages so my team can annotate them.`,
+  },
+} as const satisfies Record<Firewall, unknown>;
 
 /** Refs and signals are structural on purpose — every consumer only reads `.current`. */
 type Ref<T> = { current: T | null };
@@ -45,20 +64,19 @@ interface ViewerFrameState {
    * one — the only detail that turns "it broke" into something the owner can act on.
    */
   blockedEgressIp: Signal<string | null>;
+  /** The firewall that refused us, when it is one with host-specific advice. */
+  blockedFirewall: Signal<Firewall | null>;
   failureCopy: ReadonlySignal<{ readonly title: string; readonly body: string }>;
-  zoomMenuOpen: Signal<boolean>;
 }
 
 interface ViewerFrameActions {
   /** Screen coordinates → page coordinates, undoing the frame offset and CSS scale. */
   canvasCoords: (e: MouseEvent) => Point;
-  startDrawing: (e: MouseEvent) => void;
-  share: () => void;
-  scrollToAnnotation: (x: number, y: number) => void;
-  buildExportData: () => ExportData;
-  reportRenderFailure: (reason: RenderFailure, extra?: Record<string, unknown>) => void;
-  /** The other half of the pair — without it a failure rate has no denominator. */
-  reportRenderSuccess: () => void;
+  startDrawing: (e: PointerEvent) => void;
+  scrollToAnnotation: (y: number) => void;
+  /** The proxied frame fired `load`, or failed to. `useRenderOutcome` decides what either means. */
+  frameLoaded: () => void;
+  frameErrored: () => void;
 }
 
 interface ViewerFrameMeta {

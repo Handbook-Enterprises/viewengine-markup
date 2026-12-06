@@ -3,7 +3,8 @@ import BaseHead from '../components/BaseHead.astro';
 import Breadcrumbs from '../components/Breadcrumbs.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import SiteHeader from '../components/SiteHeader.astro';
-import { ORIGIN, pageOgImage, REPO_URL } from '../lib/site';
+import { ORIGIN } from '@marklayer/brand';
+import { pageOgImage, REPO_URL } from '../lib/site';
 
 // One string: the card is keyed by a hash of the heading, so an h1 edited
 // without its twin would serve the old wording forever.
@@ -24,8 +25,8 @@ const description =
     />
   </head>
   <body>
+    <SiteHeader path="/privacy" />
     <div class="ml-shell">
-      <SiteHeader />
       <Breadcrumbs crumbs={[{ name: 'MarkLayer', path: '/' }, { name: 'Privacy' }]} />
       <h1>{h1}</h1>
       {/* Stated review date of the policy itself. It changes when the policy
@@ -74,10 +75,10 @@ const description =
         <li>The browser extension collects no analytics whatsoever.</li>
       </ul>
       <p>
-        We honour <a href="https://en.wikipedia.org/wiki/Do_Not_Track">Do Not Track</a>. To opt out regardless, run
+        We honour <a href="https://en.wikipedia.org/wiki/Do_Not_Track">Do Not Track</a>. To opt out regardless, run{' '}
         <code>localStorage.setItem('marklayer:no-analytics', '1')</code> in your browser console, and nothing further will
-        be sent. MarkLayer is open source, so you can verify all of this in
-        <a href={`${REPO_URL}/blob/main/apps/worker/web/analytics.ts`}>analytics.ts</a> and
+        be sent. MarkLayer is open source, so you can verify all of this in{' '}
+        <a href={`${REPO_URL}/blob/main/apps/worker/web/analytics.ts`}>analytics.ts</a> and{' '}
         <a href={`${REPO_URL}/blob/main/apps/worker/src/posthog.ts`}>posthog.ts</a>.
       </p>
 

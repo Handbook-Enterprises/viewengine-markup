@@ -9,10 +9,10 @@
     "paths": {
       "@ext/*": ["../extension/*"],
       "@site/*": ["../site/src/*"],
-      "react": ["./node_modules/preact/compat"],
-      "react-dom": ["./node_modules/preact/compat"],
-      "react/jsx-runtime": ["./node_modules/preact/jsx-runtime"]
+      "react": ["./node_modules/preact/compat", "../../node_modules/preact/compat"],
+      "react-dom": ["./node_modules/preact/compat", "../../node_modules/preact/compat"],
+      "react/jsx-runtime": ["./node_modules/preact/jsx-runtime", "../../node_modules/preact/jsx-runtime"]
     }
   },
-  "include": ["src", "web", "../extension/components", "../extension/lib"]
+  "include": ["src", "web", "shared", "../extension/components", "../extension/lib"]
 }

@@ -1,15 +1,18 @@
 ---
 import copy from '../../data/home-copy.json';
+import faq from '../../data/home-faq.json';
 import { FOOTER_COLUMNS, TRADEMARK_NOTICE } from '../../lib/footer';
-import { CHROME_STORE_URL } from '../../lib/site';
+import { CHROME_STORE_URL } from '@marklayer/brand';
 
 // Prerendered marketing content for `/`.
 //
 // This is SEO surface, not UI: apps/worker/web/main.tsx clears #app on boot
 // (`root.innerHTML = ''`) and renders <Landing/> over it, so nobody with JS
 // ever sees this markup. That is exactly how it drifted — it used to live in
-// apps/worker/index.html and went months without review. Keep the claims here
-// in sync with apps/worker/web/Landing.tsx.
+// apps/worker/index.html and went months without review. The headline and
+// pricing facts come from home-copy.json, which Landing.tsx reads too, and the
+// FAQ from home-faq.json, which also fills the JSON-LD; verify-build.mjs checks
+// the claims that cannot move out of this markup.
 ---
 
 <p style="margin: 0 0 12px; color: #6e6e6e">Free forever. No sign-up. Open source.</p>
@@ -20,12 +23,12 @@ import { CHROME_STORE_URL } from '../../lib/site';
 </p>
 <p>
   <strong>MarkLayer is a free web app and Chrome extension</strong> for annotating any live webpage, PDF or image.
-  Paste any URL on
+  Paste any URL on{' '}
   <a href="https://marklayer.app">marklayer.app</a> to draw and comment in your browser. No install required. Or use
   the free Chrome extension for in-place annotation on sites behind a login or with strict embed policies. Share a
-  single link. Viewers need no extension or account.
+  single link. Viewers need no extension or account.{' '}
   <strong
-    >You never create an account or pay for a plan. Annotations are cleaned up 90 days after their last activity, and
+    >You never have to create an account or pay for a plan. Annotations are cleaned up 90 days after their last activity, and
     any comment or view resets that clock.</strong
   >
 </p>
@@ -58,29 +61,30 @@ import { CHROME_STORE_URL } from '../../lib/site';
 <ul>
   <li>
     <strong>100% free.</strong> No paid plan, no trial period, no
-    per-seat pricing, no usage cap, no premium tier. See the full
+    per-seat pricing, no usage cap, no premium tier. See the full{' '}
     <a href="/pricing">pricing page</a>.
   </li>
   <li>
-    <strong>100% anonymous.</strong> No sign-up, no email
-    verification, no profile, no login. A random local display name is
-    generated in your browser.
+    <strong>Anonymous by default.</strong> No sign-up, no email
+    verification, no profile. A random local display name is generated
+    in your browser. Signing in is optional, and only manages links you
+    own.
   </li>
   <li>
-    <strong>No data collection.</strong> Annotations stay on your
-    device until you explicitly share them.
+    <strong>Local until shared.</strong> Annotations stay on your
+    device until you explicitly share them.{' '}
     <a href="/privacy">Privacy policy</a>.
   </li>
   <li>
     <strong>Open source.</strong> Audit the code, contribute, or
-    self-host on
+    self-host on{' '}
     <a href="https://github.com/thevrus/MarkLayer">GitHub</a>.
   </li>
 </ul>
 
 <h2>Features</h2>
 <p>
-  Everything below is free, with no account. The
+  Everything below is free, with no account. The{' '}
   <a href="/features">full feature list</a> has the detail, including
   every keyboard shortcut.
 </p>
@@ -120,8 +124,8 @@ import { CHROME_STORE_URL } from '../../lib/site';
     only, set its expiry, and see everything you own in one dashboard.
   </li>
   <li>
-    <strong>Send feedback to Slack, Teams, Discord, Linear, GitHub or
-    Jira.</strong> Chat destinations post each new batch on their own.
+    <strong>Send feedback to Slack, Teams, Discord, Linear, GitHub, Jira or
+    Trello.</strong> Chat destinations post each new batch on their own.
     File a single annotation into a tracker as an issue. It is one way
     out: nothing syncs back.
   </li>
@@ -133,10 +137,12 @@ import { CHROME_STORE_URL } from '../../lib/site';
   <li>
     <strong>Built for AI coding agents.</strong> The inspector
     captures an element's CSS selector, computed styles and the React
-    or Vue component behind it, as a copy-ready prompt. The
+    or Vue component behind it, as a copy-ready prompt. The{' '}
     <code>marklayer-mcp</code> server gives an agent twelve tools to
     watch a room, acknowledge, resolve, dismiss and reply, with every
-    status change visible to the human.
+    status change visible to the human. Every page link is also a
+    remote MCP server at its own <code>/mcp</code> address, so an agent
+    connects with nothing installed.
   </li>
   <li>
     <strong>Works on any website.</strong> Production, staging,
@@ -146,10 +152,16 @@ import { CHROME_STORE_URL } from '../../lib/site';
   <li>
     <strong>PDFs and images.</strong> Open a PDF, a screenshot, a
     mockup or a photo by link, or upload one up to 25MB. PDF text
-    stays selectable, so a highlight binds to the words. See
-    <a href="/guides/how-to-annotate-a-pdf">how to annotate a PDF</a>
+    stays selectable, so a highlight binds to the words. See{' '}
+    <a href="/guides/how-to-annotate-a-pdf">how to annotate a PDF</a>{' '}
     and <a href="/guides/how-to-annotate-an-image">how to annotate an
     image</a>.
+  </li>
+  <li>
+    <strong>HTML files, zips and Claude artifacts.</strong> Upload a
+    page or a zipped prototype with its assets and review it live.
+    See <a href="/guides/how-to-annotate-an-html-file">how to annotate
+    an HTML file</a>.
   </li>
   <li>
     <strong>Up to 50 pages on one link.</strong> Review a whole flow
@@ -169,6 +181,18 @@ import { CHROME_STORE_URL } from '../../lib/site';
 
 <h2>Built for</h2>
 <ul>
+  <li>
+    <a href="/for/agencies"><strong>Agencies</strong></a
+    >. One link per client review, no seats to buy as clients and staff grow.
+  </li>
+  <li>
+    <a href="/for/freelancers"><strong>Freelancers</strong></a
+    >. Free for every client, and nothing for the client to install.
+  </li>
+  <li>
+    <a href="/for/product-teams"><strong>Product teams</strong></a
+    >. Review staging builds together and hand comments to a coding agent.
+  </li>
   <li>
     <a href="/for/design-review"><strong>Design review</strong></a
     >. Visual feedback on live mockups and staging sites without
@@ -193,7 +217,7 @@ import { CHROME_STORE_URL } from '../../lib/site';
 <p>
   {copy.pricingFacts} MarkLayer is free under the Apache-2.0 licence rather than by current pricing
   policy, so it cannot be withdrawn from under a client workflow, and you can self-host it on your
-  own Cloudflare account. See the full
+  own Cloudflare account. See the full{' '}
   <a href="/guides/free-website-annotation-tools">audit of free annotation tools</a>, checked
   against each vendor's live pricing page.
 </p>
@@ -312,6 +336,10 @@ import { CHROME_STORE_URL } from '../../lib/site';
     anonymous vs project-based.
   </li>
   <li>
+    <a href="/alternatives/markup-io">Markup.io alternatives compared</a>.
+    Five tools side by side on price.
+  </li>
+  <li>
     <a href="/vs/pastel">MarkLayer vs Pastel</a>. Free + open source
     vs paid agency tool.
   </li>
@@ -339,106 +367,29 @@ import { CHROME_STORE_URL } from '../../lib/site';
 
 <h2>Frequently Asked Questions</h2>
 <dl>
-  <dt>Is MarkLayer really free?</dt>
-  <dd>
-    Yes. 100% free. No paid plan, no trial, no per-seat pricing, no
-    usage cap.
-  </dd>
-  <dt>Is MarkLayer a browser extension?</dt>
-  <dd>
-    No. MarkLayer is a browser-based web app first: paste a URL at
-    <a href="https://marklayer.app">marklayer.app</a> and annotate the
-    live page in your browser with nothing installed. A free Chrome
-    extension exists as an optional companion for pages the web app
-    cannot embed, such as sites behind a login. Neither you nor the
-    people you share a link with ever need it.
-  </dd>
-  <dt>Do I need to install anything to use MarkLayer?</dt>
-  <dd>
-    No. The web app at
-    <a href="https://marklayer.app">marklayer.app</a> lets you paste
-    any URL and start annotating in your browser. No install, no
-    account. The Chrome extension is optional, for sites the web app
-    cannot embed (sites behind a login or with strict embed policies).
-  </dd>
-  <dt>Is MarkLayer anonymous?</dt>
-  <dd>
-    Yes. No sign-up, no email, no profile, no login. MarkLayer
-    generates a random local display name stored only in your browser.
-  </dd>
-  <dt>Do I need to create an account?</dt>
-  <dd>
-    No. Open the web app or install the extension and start
-    annotating. There is no registration step.
-  </dd>
-  <dt>Does the other person need the extension installed?</dt>
-  <dd>
-    No. Anyone can view your annotations via the share link. No
-    install and no account required.
-  </dd>
-  <dt>Does it work on any website?</dt>
-  <dd>
-    Yes. Production, staging, internal tools, third-party sites. The
-    web app works on any URL it can embed; the extension covers sites
-    behind a login or with strict embed policies.
-  </dd>
-  <dt>Can I annotate a PDF with MarkLayer?</dt>
-  <dd>
-    Yes. Paste a link to a PDF or upload one from your computer, up to
-    25MB, and the drawing, comment, area and highlight tools all work
-    on it. Text inside the PDF stays selectable, so a highlight binds
-    to the words rather than to a coordinate, and every mark records
-    the page it was made on. The annotations live in the share link
-    rather than inside the file, so nothing is written back into the
-    PDF. See <a href="/guides/how-to-annotate-a-pdf">how to annotate a
-    PDF</a>.
-  </dd>
-  <dt>Can I annotate an image or a screenshot?</dt>
-  <dd>
-    Yes. Paste the URL of an image, or upload a PNG, JPEG, GIF, WebP
-    or AVIF up to 25MB. Drawing, arrows, shapes, area captures and
-    pinned comments all work on it, and whoever opens the share link
-    can reply without an account. Text highlighting is the one tool
-    that does not, because an image has no text layer to attach a
-    highlight to. See <a href="/guides/how-to-annotate-an-image">how
-    to annotate an image</a>.
-  </dd>
-  <dt>Does it work on localhost?</dt>
-  <dd>
-    Yes, with the Chrome extension. It draws in your browser, so your
-    dev server never has to be reachable from the internet and there
-    is no proxy or tunnel involved. Share links do need a public URL,
-    so point collaborators at staging or a tunnel when someone else
-    has to open the page. See <a href="/for/localhost-ai-agents"
-      >annotating localhost for AI agents</a
-    >.
-  </dd>
-  <dt>Can multiple people annotate at the same time?</dt>
-  <dd>
-    Yes. Real-time live cursors and voice chat let unlimited
-    collaborators work together on any page.
-  </dd>
-  <dt>Is MarkLayer open source?</dt>
-  <dd>
-    Yes. The full source is on
-    <a href="https://github.com/thevrus/MarkLayer">GitHub</a>. You can
-    audit, contribute, or self-host on Cloudflare.
-  </dd>
+  {
+    faq.map(({ q, a }) => (
+      <Fragment>
+        <dt>{q}</dt>
+        <dd set:html={a} />
+      </Fragment>
+    ))
+  }
 </dl>
 
-<h2>Start annotating any page on the web.</h2>
+<h2>Get feedback on the page, not in your inbox.</h2>
 <p>
   <a href="/">Paste a URL on marklayer.app</a> ·
   <a
     href={CHROME_STORE_URL}
     >Add to Chrome</a
   >
-  · 100% free · 100% anonymous · No sign-up
+  · 100% free · Anonymous by default · No sign-up
 </p>
 <p>
   <small
-    >Last updated: <time datetime="2026-05-18">May 18, 2026</time> ·
-    MarkLayer is open source on
+    >Last updated: <time datetime="2026-10-01">October 1, 2026</time> ·
+    MarkLayer is open source on{' '}
     <a href="https://github.com/thevrus/MarkLayer">GitHub</a>.</small
   >
 </p>

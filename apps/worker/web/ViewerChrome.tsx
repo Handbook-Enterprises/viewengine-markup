@@ -1,4 +1,4 @@
-import { Menu } from '@base-ui/react/menu';
+import { Slider } from '@base-ui/react/slider';
 import { Toggle } from '@base-ui/react/toggle';
 import { ToggleGroup } from '@base-ui/react/toggle-group';
 import { AvatarGroup } from '@ext/components/AvatarGroup';
@@ -6,21 +6,20 @@ import { IdentityCard } from '@ext/components/IdentityCard';
 import { Tooltip } from '@ext/components/Tooltip';
 import { AgentMark } from '@ext/lib/agents';
 import { geist } from '@ext/lib/geist';
-import { glass } from '@ext/lib/glass';
-import {
-  copyText,
-  cycleTheme,
-  elementToolsUnavailable,
-  peerCount,
-  peers,
-  showAnnotationPanel,
-  theme,
-} from '@ext/lib/state';
+import { cycleTheme, theme } from '@ext/lib/prefs';
+import { peerCount, peers } from '@ext/lib/presence';
+import { connected } from '@ext/lib/realtime';
+import { copyText } from '@ext/lib/toasts';
+import { elementToolsUnavailable } from '@ext/lib/tool-state';
 import type { DeviceMode } from '@ext/lib/types';
-import { agentLabel, cn, isAgentPeer } from '@marklayer/types';
+import { isStoredUpload } from '@marklayer/brand/links';
+import { agentLabel, isAgentPeer } from '@marklayer/types/agents';
+import { DEVICE_MODES } from '@marklayer/types/ops';
+import { cn } from '@marklayer/ui/cn';
 import {
-  Check,
-  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Columns3,
   Info,
   Link,
   MessageSquare,
@@ -35,36 +34,23 @@ import {
 } from 'lucide-preact';
 import type { ComponentChildren } from 'preact';
 import { lazy, Suspense } from 'preact/compat';
-import { isUploadPath } from './docSource';
+import { capture } from './analytics';
+import { canvasFitted, canvasZoom, toggleCanvasFit } from './deviceCamera';
 import { PresenceMenu } from './PresenceMenu';
+import { navigateTo, pageUrl, withScheme } from './projects';
+import { type PreviewInfo, previewInfo } from './review';
 import { SharePopover } from './SharePopover';
 import { DEVICE_ICONS, HOME_LINK_PROPS, Logo } from './shared';
-import {
-  deviceMode,
-  isReadonly,
-  navigateTo,
-  onFollowScroll,
-  pageUrl,
-  presenting,
-  setPresenting,
-  showInfoPanel,
-  type ViewerZoom,
-  viewerZoom,
-  ZOOM_PRESETS,
-} from './signals';
-import { connected } from './useRealtimeSync';
-import { useViewerFrame } from './viewerFrame';
-import { videoActive, voiceActive, voiceMuted } from './voiceSignals';
+import { onFollowScroll, presenting, setPresenting, showAnnotationPanel, showInfoPanel } from './ui-state';
+import { cssScale, deviceMode, deviceOverview, isReadonly, viewerZoom } from './viewer-state';
+import { toggleMute, videoActive, voiceActive, voiceMuted } from './voiceSignals';
+import { notchToZoom, thumbNotch, ZOOM_LARGE_STEP, ZOOM_NOTCHES } from './zoomScale';
 
 // Only fetched when a user joins voice/video or opens the device picker.
 const DeviceMenu = lazy(() => import('./DeviceMenu').then((m) => ({ default: m.DeviceMenu })));
 
 // Local user sits at index 0, so the overflow badge lands at MAX_VISIBLE_PEERS + 1.
 const MAX_VISIBLE_PEERS = 3;
-
-/* ── Top bar ──
-   Each control below owns the signals it reads, so the bar itself is a
-   composition rather than a render with a dozen flags threaded through it. */
 
 /** Icon control in the bar. `on` is the control's state, not a style variant. */
 export function BarButton({
@@ -115,7 +101,7 @@ function BrandLink() {
  *  shareable one comes from the share button). So the field keeps only its
  *  second job there: somewhere to type the next page. */
 function UrlField() {
-  const uploaded = isUploadPath(pageUrl.value);
+  const uploaded = isStoredUpload(pageUrl.value);
   return (
     <div class={cn(geist.field, 'flex-1 min-w-0 flex items-center gap-2 px-2.5')}>
       {!uploaded && (
@@ -136,10 +122,9 @@ function UrlField() {
         title="Edit URL and press Enter to navigate"
         onKeyDown={(e) => {
           if (e.key !== 'Enter') return;
-          let url = e.currentTarget.value.trim();
+          const url = e.currentTarget.value.trim();
           if (!url) return;
-          if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-          navigateTo({ url, source: 'url_bar' });
+          navigateTo({ url: withScheme(url), source: 'url_bar' });
         }}
         onFocus={(e) => e.currentTarget.select()}
       />
@@ -147,7 +132,8 @@ function UrlField() {
   );
 }
 
-const VIEWPORTS = ['desktop', 'tablet', 'mobile'] as const;
+type VersionRef = PreviewInfo['previous'];
+
 const viewportLabel = (m: DeviceMode) => `${m.charAt(0).toUpperCase() + m.slice(1)} viewport`;
 
 function ViewportToggle({ mode }: { mode: DeviceMode }) {
@@ -177,81 +163,156 @@ function ViewportSwitcher() {
       aria-label="Viewport"
       className={geist.track}
     >
-      {VIEWPORTS.map((mode) => (
+      {DEVICE_MODES.map((mode) => (
         <ViewportToggle key={mode} mode={mode} />
       ))}
     </ToggleGroup>
   );
 }
 
-const zoomLabel = (z: ViewerZoom): string => (z === 'auto' ? 'Auto' : `${Math.round(z * 100)}%`);
-
-function ZoomMenu() {
-  const { state } = useViewerFrame();
+/** Beside the switcher, and gone with it on a phone or a PDF, where there is nothing to compare. */
+function DeviceOverviewButton() {
+  if (elementToolsUnavailable.value) return null;
   return (
-    <Menu.Root open={state.zoomMenuOpen.value} onOpenChange={(next: boolean) => (state.zoomMenuOpen.value = next)}>
-      <Menu.Trigger
-        className={cn(
-          geist.ctl,
-          geist.ctlIdle,
-          'w-auto min-w-16 gap-1 px-2 text-meta font-medium tabular-nums',
-          'data-popup-open:bg-(--ds-gray-alpha-100) data-popup-open:text-(--ds-gray-1000)',
-        )}
-      >
-        {zoomLabel(viewerZoom.value)}
-        <ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" />
-        {/* Same reason as the share card's: tooltip and menu open on the same
-            side from the same anchor, so the tooltip surface would sit behind
-            the menu and peek out from under it. */}
-        <Tooltip text="Zoom" placement="bottom" disabled={state.zoomMenuOpen.value} />
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner
-          positionMethod="fixed"
-          side="bottom"
-          align="end"
-          sideOffset={6}
-          collisionPadding={8}
-          className="z-2147483647 outline-none"
-        >
-          <Menu.Popup className={cn(geist.surface, glass.font, 'min-w-32 p-1')}>
-            <Menu.RadioGroup
-              value={viewerZoom.value}
-              onValueChange={(next: ViewerZoom) => {
-                viewerZoom.value = next;
-              }}
-            >
-              {ZOOM_PRESETS.map((preset) => (
-                <Menu.RadioItem
-                  key={String(preset.value)}
-                  value={preset.value}
-                  closeOnClick
-                  className={cn(
-                    'flex items-center justify-between gap-3 h-8 px-2 rounded-md cursor-pointer outline-none',
-                    'text-ui tabular-nums text-(--ds-gray-1000)',
-                    'transition-colors duration-100 data-highlighted:bg-(--ds-gray-alpha-100)',
-                  )}
-                >
-                  {preset.label}
-                  <Menu.RadioItemIndicator className="inline-flex text-(--ds-gray-900)">
-                    <Check size={14} strokeWidth={1.5} aria-hidden="true" />
-                  </Menu.RadioItemIndicator>
-                </Menu.RadioItem>
-              ))}
-            </Menu.RadioGroup>
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+    <div class="max-md:hidden">
+      <BarButton
+        icon={<Columns3 size={16} strokeWidth={1.5} aria-hidden="true" />}
+        tip="All devices"
+        on={deviceOverview.value}
+        onClick={() => {
+          deviceOverview.value = !deviceOverview.value;
+          capture('device_overview_toggled', { on: deviceOverview.value });
+        }}
+      />
+    </div>
   );
 }
 
 /**
- * Dock-style hover spring for the avatar stack: the hovered avatar rises with a
- * slight scale and the lift ripples out, damped, across its neighbours. Writes
- * per-item CSS vars; the `.ml-avatar` class owns the transform and transition,
- * whose easings and duration these constants are matched to.
+ * Fills from 100% out to the thumb: how far the page is zoomed, and which way.
+ * An edge-aligned thumb travels `100% - --thumb`, so the fill shares the var to end under its centre.
  */
+function ZoomFill({ notch }: { notch: number }) {
+  const at = (notch + ZOOM_NOTCHES) / (ZOOM_NOTCHES * 2);
+  const from = Math.min(at, 0.5);
+  const to = Math.max(at, 0.5);
+  return (
+    <span
+      aria-hidden="true"
+      class={cn(
+        'absolute top-0 h-full rounded-full bg-(--ds-gray-700) transition-colors duration-150',
+        'group-hover:bg-(--ds-gray-900) group-data-dragging:bg-(--ds-gray-900)',
+      )}
+      style={{
+        left: `calc(var(--thumb) / 2 + (100% - var(--thumb)) * ${from})`,
+        width: `calc((100% - var(--thumb)) * ${to - from})`,
+      }}
+    />
+  );
+}
+
+/**
+ * In auto the thumb shows the fitted scale, and dragging takes over from the fit.
+ * The readout toggles between the two anchors, fit and 100%.
+ */
+/** While the device canvas is up, the readout is its zoom: the page's own slider would act on a hidden stage. */
+function CanvasZoomReadout() {
+  const fitted = canvasFitted.value;
+  const pct = `${Math.round(canvasZoom.value * 100)}%`;
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        toggleCanvasFit();
+        capture('canvas_fit_toggled');
+      }}
+      aria-label={fitted ? `${pct}, zoom to 100%` : `${pct}, fit all devices`}
+      class={cn(geist.ctl, geist.ctlIdle, 'w-11 shrink-0 text-meta font-medium tabular-nums')}
+    >
+      {pct}
+      <Tooltip text={fitted ? 'Zoom to 100%' : 'Fit all devices'} shortcut={fitted ? '⇧0' : '⇧1'} placement="bottom" />
+    </button>
+  );
+}
+
+function ZoomControl() {
+  if (deviceOverview.value) return <CanvasZoomReadout />;
+  const zoom = viewerZoom.value;
+  const auto = zoom === 'auto';
+  const effective = auto ? cssScale.value : zoom;
+  const pct = `${Math.round(effective * 100)}%`;
+  const notch = thumbNotch(effective);
+  return (
+    <div class="flex items-center gap-1 shrink-0">
+      <Slider.Root
+        value={notch}
+        min={-ZOOM_NOTCHES}
+        max={ZOOM_NOTCHES}
+        largeStep={ZOOM_LARGE_STEP}
+        thumbAlignment="edge"
+        // Below lg the bar has no room for it without crushing the URL field; the
+        // readout and ⌘± still zoom there.
+        className="hidden lg:block"
+        onValueChange={(next: number) => {
+          viewerZoom.value = notchToZoom(next);
+        }}
+        // The one place Root's drag state is readable. A tooltip left up mid-drag
+        // would cover the page being resized.
+        render={(props, state) => (
+          <div {...props}>
+            {props.children}
+            <Tooltip text="Zoom" placement="bottom" disabled={state.dragging} />
+          </div>
+        )}
+      >
+        <Slider.Control
+          className="group flex items-center w-24 h-8 touch-none select-none cursor-pointer data-dragging:cursor-grabbing [--thumb:14px]"
+          // Base UI focuses the thumb's input on press, and tinykeys ignores keys aimed
+          // at an input, so a focused slider would swallow tool keys and hand ⌘+ to the
+          // browser's own zoom. Waiting a frame lets Base UI's deferred focus land first.
+          onPointerUp={(e) => {
+            const control = e.currentTarget;
+            requestAnimationFrame(() => {
+              const focused = document.activeElement;
+              if (focused instanceof HTMLElement && control.contains(focused)) focused.blur();
+            });
+          }}
+        >
+          <Slider.Track
+            className={cn(
+              'h-1 w-full rounded-full bg-(--ds-gray-alpha-400) transition-colors duration-150',
+              'group-hover:bg-(--ds-gray-alpha-500) group-data-dragging:bg-(--ds-gray-alpha-500)',
+            )}
+          >
+            <ZoomFill notch={notch} />
+            <Slider.Thumb
+              aria-label="Zoom"
+              aria-valuetext={auto ? `Auto, ${pct}` : pct}
+              className={cn(
+                'size-(--thumb) rounded-full bg-(--ds-background-100) [box-shadow:var(--ds-shadow-border-small)]',
+                'has-focus-visible:outline-solid has-focus-visible:outline-2 has-focus-visible:outline-offset-1',
+                'has-focus-visible:outline-(--ds-focus-color)',
+              )}
+            />
+          </Slider.Track>
+        </Slider.Control>
+      </Slider.Root>
+      <button
+        type="button"
+        onClick={() => {
+          viewerZoom.value = auto ? 1 : 'auto';
+          capture('zoom_reset', { to: auto ? '100' : 'auto' });
+        }}
+        aria-label={auto ? 'Auto, zoom to 100%' : `${pct}, fit to window`}
+        class={cn(geist.ctl, geist.ctlIdle, 'w-11 text-meta font-medium tabular-nums')}
+      >
+        {auto ? 'Auto' : pct}
+        <Tooltip text={auto ? 'Zoom to 100%' : 'Fit to window'} shortcut={auto ? undefined : '⌘0'} placement="bottom" />
+      </button>
+    </div>
+  );
+}
+
 /** The other people in the room. You are not in the stack — you are the
  *  IdentityCard trigger beside it, which is also where you rename yourself. */
 function PresenceGroup() {
@@ -267,7 +328,9 @@ function PresenceGroup() {
       dim: !agent && p.cursor == null,
       title: agent ? `${label} (connected)` : p.cursor != null ? label : `${label} (inactive)`,
       onClick: () => {
-        if (p.cursor) onFollowScroll.value?.(p.cursor.y);
+        if (!p.cursor) return;
+        capture('peer_followed', { agent });
+        onFollowScroll.value?.(p.cursor.y);
       },
     };
   });
@@ -282,6 +345,7 @@ function JoinVoiceControls() {
         tip="Join voice"
         onClick={() => {
           voiceActive.value = true;
+          capture('voice_join_clicked');
         }}
       />
       <Suspense fallback={null}>
@@ -304,9 +368,7 @@ function InCallControls() {
         }
         tip={voiceMuted.value ? 'Unmute' : 'Mute'}
         on={!voiceMuted.value}
-        onClick={() => {
-          voiceMuted.value = !voiceMuted.value;
-        }}
+        onClick={toggleMute}
       />
       <BarButton
         icon={
@@ -320,12 +382,55 @@ function InCallControls() {
         on={videoActive.value}
         onClick={() => {
           videoActive.value = !videoActive.value;
+          capture('camera_toggled', { on: videoActive.value });
         }}
       />
       <Suspense fallback={null}>
         <DeviceMenu hasPermission />
       </Suspense>
     </div>
+  );
+}
+
+/**
+ * Previous and next version of a preview room, with the build it shows. Absent
+ * on any room that is not part of a version chain.
+ */
+function VersionSwitcher() {
+  const info = previewInfo.value;
+  if (!info || info.version === null || (!info.previous && !info.next)) return null;
+  const build = [info.branch, info.sha?.slice(0, 7)].filter(Boolean).join(' @ ');
+  const step = (ref: VersionRef, dir: 'prev' | 'next') => {
+    const Icon = dir === 'prev' ? ChevronLeft : ChevronRight;
+    if (!ref) {
+      return (
+        <span aria-hidden="true" class={cn(geist.ctlSm, 'text-(--ds-gray-700)')}>
+          <Icon size={14} strokeWidth={1.5} />
+        </span>
+      );
+    }
+    const label = `${dir === 'prev' ? 'Previous' : 'Next'} version (v${ref.version ?? '?'})`;
+    return (
+      <a
+        href={`/s/${ref.id}`}
+        aria-label={label}
+        onClick={() => capture('version_navigated', { dir })}
+        class={cn(geist.ctlSm, geist.ctlIdle)}
+      >
+        <Icon size={14} strokeWidth={1.5} aria-hidden="true" />
+        <Tooltip text={label} placement="bottom" />
+      </a>
+    );
+  };
+  return (
+    <nav aria-label="Versions" class={cn(geist.track, 'gap-0')}>
+      {step(info.previous, 'prev')}
+      <span class="px-1.5 text-meta font-medium tabular-nums text-(--ds-gray-1000) whitespace-nowrap" title={build}>
+        v{info.version}
+        {build && <span class="max-lg:hidden font-normal text-(--ds-gray-900)"> {build}</span>}
+      </span>
+      {step(info.next, 'next')}
+    </nav>
   );
 }
 
@@ -345,7 +450,10 @@ function PresentButton() {
       icon={<MonitorPlay size={16} strokeWidth={1.5} aria-hidden="true" />}
       tip={on ? 'Stop presenting' : 'Present to everyone'}
       on={on}
-      onClick={() => setPresenting(!on)}
+      onClick={() => {
+        setPresenting(!on);
+        capture('presenting_toggled', { on: !on });
+      }}
     />
   );
 }
@@ -363,7 +471,10 @@ function ThemeButton() {
     <BarButton
       icon={<Icon size={16} strokeWidth={1.5} aria-hidden="true" />}
       tip={`Theme: ${label}`}
-      onClick={cycleTheme}
+      onClick={() => {
+        cycleTheme();
+        capture('theme_changed', { theme: theme.value });
+      }}
     />
   );
 }
@@ -374,15 +485,20 @@ export function ViewerTopBar() {
       <BrandLink />
       <div class={geist.sep} />
       <UrlField />
+      <VersionSwitcher />
       <BarButton
         icon={<Info size={16} strokeWidth={1.5} aria-hidden="true" />}
-        tip="Annotation info"
+        tip="Details"
         on={showInfoPanel.value}
-        onClick={() => (showInfoPanel.value = !showInfoPanel.value)}
+        onClick={() => {
+          showInfoPanel.value = !showInfoPanel.value;
+          capture('panel_toggled', { panel: 'details', open: showInfoPanel.value });
+        }}
       />
       <div class={geist.sep} />
       <ViewportSwitcher />
-      <ZoomMenu />
+      <DeviceOverviewButton />
+      <ZoomControl />
       <div class={geist.sep} />
 
       <div class="flex items-center gap-1 shrink-0">
@@ -395,7 +511,10 @@ export function ViewerTopBar() {
           icon={<MessageSquare size={16} strokeWidth={1.5} aria-hidden="true" />}
           tip="Annotations panel"
           on={showAnnotationPanel.value}
-          onClick={() => (showAnnotationPanel.value = !showAnnotationPanel.value)}
+          onClick={() => {
+            showAnnotationPanel.value = !showAnnotationPanel.value;
+            capture('panel_toggled', { panel: 'annotations', open: showAnnotationPanel.value });
+          }}
         />
         {!isReadonly.value && <SharePopover />}
         <ThemeButton />

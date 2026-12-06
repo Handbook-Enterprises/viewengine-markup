@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { CommentOp, DrawOp, SelectionOp, TextOp } from '@marklayer/types';
+import type { CommentOp, DrawOp, SelectionOp, TextOp } from '@marklayer/types/ops';
 import { buildMarkdownExport, defaultExportFilename, downloadMarkdown } from './export-text';
 
 const base = { id: 'op', color: '#000', lineWidth: 2 };
@@ -41,6 +41,14 @@ describe('buildMarkdownExport', () => {
     const md = build([comment({ id: 'c1', num: 3, author: 'Ada', status: 'in_progress' })]);
     expect(md).toContain('### #3 — Ada _(In progress)_');
     expect(md).toContain('Nav feels cramped');
+  });
+
+  test('links a video note when it can resolve one, and stays silent when it cannot', () => {
+    const ops = [comment({ video: 'abc123def456ghi789jkl' })];
+    const fileUrl = (id: string) => `https://marklayer.app/f/${id}`;
+    expect(build(ops, { fileUrl })).toContain('[Video note](https://marklayer.app/f/abc123def456ghi789jkl)');
+    expect(build(ops)).not.toContain('Video note');
+    expect(build([comment()], { fileUrl })).not.toContain('Video note');
   });
 
   test('names an unattributed comment rather than leaving the author blank', () => {

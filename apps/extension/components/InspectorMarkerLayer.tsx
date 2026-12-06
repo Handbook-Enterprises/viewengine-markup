@@ -1,17 +1,16 @@
-import { cn } from '@marklayer/types';
+import { isClosed } from '@marklayer/types/ops';
+import { cn } from '@marklayer/ui/cn';
+import { openContextMenu } from '../lib/context-menu';
 import { geist } from '../lib/geist';
 import { glass } from '../lib/glass';
+import { scrollTick } from '../lib/host-mutations';
 import { Icon } from '../lib/icons';
-import {
-  copyText,
-  deleteOp,
-  inspects,
-  openContextMenu,
-  STATUS_LABELS,
-  STATUS_STYLES,
-  scrollTick,
-  setOpStatus,
-} from '../lib/state';
+import { useMarkHover } from '../lib/mark-hover';
+import { deleteOp, inspects, setOpStatus } from '../lib/ops';
+import { MARKER_LAYER } from '../lib/popover';
+import { toClient } from '../lib/scroller';
+import { STATUS_LABELS, STATUS_STYLES } from '../lib/status-ui';
+import { copyText } from '../lib/toasts';
 import type { InspectOp } from '../lib/types';
 import { MentionText } from './MentionText';
 
@@ -19,16 +18,23 @@ function InspectorMarker({ op }: { op: InspectOp }) {
   scrollTick.value; // subscribe — repositions when window scrolls
   const status = op.status ?? 'open';
   const styles = STATUS_STYLES[status];
-  const resolved = status === 'resolved' || status === 'dismissed';
+  const resolved = isClosed(status);
 
   // Anchor at the top-left corner of the saved element rect, viewport-relative.
   // Marker shows a small pin even after the page reflows; the saved rect goes
   // stale by design (the inspect op is a snapshot), so we don't try to re-find
   // the live element.
-  const x = op.rect.x - scrollX;
-  const y = op.rect.y - scrollY;
+  const { x, y } = toClient(op.rect);
   const w = op.rect.width;
   const h = op.rect.height;
+  // The stroke, not the whole box: an inspected container would otherwise open its
+  // card on a rest anywhere inside it, over every annotation nested in it.
+  const peek = useMarkHover([
+    { x: x - 4, y: y - 4, width: w + 8, height: 8 },
+    { x: x - 4, y: y + h - 4, width: w + 8, height: 8 },
+    { x: x - 4, y: y - 4, width: 8, height: h + 8 },
+    { x: x + w - 4, y: y - 4, width: 8, height: h + 8 },
+  ]);
 
   const flipH = x + w + 280 > innerWidth;
   const flipV = y + 280 > innerHeight;
@@ -38,13 +44,14 @@ function InspectorMarker({ op }: { op: InspectOp }) {
       {
         label: resolved ? 'Reopen' : 'Resolve',
         icon: 'check',
+        triage: true,
         onClick: () => setOpStatus(op.id, resolved ? 'open' : 'resolved'),
       },
       { label: 'Copy markdown', icon: 'copy', onClick: () => copyText(op.markdown, 'Markdown copied') },
       ...(op.comment
-        ? [{ label: 'Copy task', icon: 'copy', onClick: () => copyText(op.comment ?? '', 'Task copied') }]
+        ? [{ label: 'Copy task', icon: 'copy' as const, onClick: () => copyText(op.comment ?? '', 'Task copied') }]
         : []),
-      { label: 'Delete', icon: 'clear', danger: true, onClick: () => deleteOp(op.id) },
+      { label: 'Delete', icon: 'clear', danger: true, triage: true, onClick: () => deleteOp(op.id) },
     ]);
 
   const stroke = resolved ? 'var(--color-ml-resolved)' : op.color;
@@ -63,10 +70,11 @@ function InspectorMarker({ op }: { op: InspectOp }) {
           opacity: resolved ? 0.35 : 0.55,
         }}
       />
-      {/* The pin itself — small, anchored at top-left, captures the context menu */}
       <div
         class="absolute pointer-events-auto group/inspect"
         style={{ left: x - 6, top: y - 6, width: 16, height: 16 }}
+        data-marker
+        data-held={peek || undefined}
         onContextMenu={onContextMenu}
       >
         <div
@@ -79,7 +87,8 @@ function InspectorMarker({ op }: { op: InspectOp }) {
         </div>
         <div
           class={cn(
-            'absolute hidden group-hover/inspect:block z-10 w-[260px]',
+            'absolute group-hover/inspect:block z-10 w-[260px]',
+            peek ? 'block' : 'hidden',
             flipV ? 'bottom-4' : 'top-4',
             flipH ? 'right-4' : 'left-4',
             geist.surfaceSmall,
@@ -128,7 +137,7 @@ export function InspectorMarkerLayer() {
   const ops = inspects.value;
   if (!ops.length) return null;
   return (
-    <div class="fixed inset-0 z-2147483646 pointer-events-none">
+    <div class={cn(MARKER_LAYER, 'pointer-events-none')}>
       {ops.map((op) => (
         <InspectorMarker key={op.id} op={op} />
       ))}

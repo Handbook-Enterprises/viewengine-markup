@@ -1,16 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import type { AreaOp, GuideOp, RectOp, TargetElement } from '@marklayer/types';
-import {
-  type AnchorContext,
-  applyAnchorDelta,
-  attachTarget,
-  captureScale,
-  commitOp,
-  reprojectBox,
-  reprojectRects,
-  resolveAnchorPoint,
-} from './anchor';
-import { bumpAnchorGeneration, operations } from './state';
+import type { TargetElement } from '@marklayer/types/ops';
+import { type AnchorContext, applyAnchorDelta, reprojectBox, reprojectRects, resolveAnchorPoint } from './anchor';
+import { bumpAnchorGeneration } from './host-mutations';
 
 /**
  * happy-dom has no layout engine, so every rect is zero. Anchoring is entirely
@@ -155,22 +146,30 @@ describe('resolveAnchorPoint', () => {
     expect(resolveAnchorPoint(near, ctx)?.y).toBe(1000);
   });
 
-  test('returns null for an unresolvable target and stops re-scanning until the DOM changes', () => {
+  test('holds a failed lookup until the DOM changes, then finds the element', () => {
     mount('<h1 id="headline">Something else entirely</h1>');
-    const orphan = target({ selector: '#gone', text: 'Nothing matches this' });
+    const orphan = target();
     expect(resolveAnchorPoint(orphan, ctx)).toBeNull();
 
-    // The element the op wants now exists, but nothing has bumped the anchor
-    // generation, so the memoised failure still stands.
+    // The element the op wants now exists, but no mutation tick has announced it.
     mount('<h1 id="hero">Pricing</h1>');
     layout(pick('#hero'), { x: 100, y: 200, width: 400, height: 100 });
     expect(resolveAnchorPoint(orphan, ctx)).toBeNull();
 
-    // A mutation-observer tick invalidates the cached failure.
     bumpAnchorGeneration();
-    expect(resolveAnchorPoint(orphan, ctx)).toBeNull();
-    const reachable = target({ selector: '#hero' });
-    expect(resolveAnchorPoint(reachable, ctx)?.strategy).toBe('primary');
+    expect(resolveAnchorPoint(orphan, ctx)?.strategy).toBe('primary');
+  });
+
+  test('a failure against one document does not hold for the next', () => {
+    // The web viewer's frame starts on about:blank, then swaps in the proxied
+    // page with no mutation in between: a static page never bumps the generation.
+    const blank = document.implementation.createHTMLDocument('');
+    const t = target();
+    expect(resolveAnchorPoint(t, { doc: blank, win: window })).toBeNull();
+
+    mount('<h1 id="hero">Pricing</h1>');
+    layout(pick('#hero'), { x: 100, y: 200, width: 400, height: 100 });
+    expect(resolveAnchorPoint(t, ctx)?.strategy).toBe('primary');
   });
 
   test('re-resolves once the memoised element is detached from the document', () => {
@@ -270,140 +269,5 @@ describe('reprojectBox', () => {
 
     const out = reprojectBox({ target: target(), startX: 140, startY: 220, endX: 240, endY: 320, ctx });
     expect(out).toEqual({ x: 120, y: 240, width: 50, height: 200, strategy: 'primary' });
-  });
-});
-
-describe('captureScale', () => {
-  test('is a deliberate no-op, whatever viewport it is handed', () => {
-    // Kept only so callers can adopt a per-op element anchor later without churn.
-    expect(captureScale(undefined)).toBe(1);
-    expect(captureScale({ width: 390, height: 844 })).toBe(1);
-  });
-});
-
-describe('attachTarget', () => {
-  /** happy-dom has no hit-testing; the pick-and-bind logic is what is under test. */
-  const stack = (els: Element[]) =>
-    Object.defineProperty(document, 'elementsFromPoint', { value: () => els, configurable: true });
-
-  /**
-   * An area, because only comment, selection and area ops anchor to an element
-   * (`isAnchorableOp`) — a canvas mark like a rectangle is deliberately left in
-   * document coordinates. No `target` key, matching what `AreaLayer` actually
-   * builds: the fixture used to add `target: undefined` to satisfy an
-   * `'target' in op` gate, which is precisely how that gate came to reject every
-   * real op unnoticed.
-   */
-  const areaOp = (over: Partial<AreaOp> = {}): AreaOp => ({
-    id: 'a1',
-    color: '#000',
-    lineWidth: 2,
-    tool: 'area',
-    startX: 140,
-    startY: 220,
-    endX: 240,
-    endY: 320,
-    ts: 0,
-    ...over,
-  });
-
-  test('leaves a canvas mark unbound: it renders in document coordinates', () => {
-    mount('<h1 id="hero">Pricing</h1>');
-    layout(pick('#hero'), { x: 100, y: 200, width: 400, height: 100 });
-    stack([pick('#hero')]);
-
-    const op: RectOp = {
-      id: 'r1',
-      color: '#000',
-      lineWidth: 2,
-      tool: 'rectangle',
-      startX: 140,
-      startY: 220,
-      endX: 240,
-      endY: 320,
-    };
-    attachTarget(op, ctx);
-    expect(op.target).toBeUndefined();
-  });
-
-  test('does not bind an anchorable op either: those layers capture their own target', () => {
-    // `opAnchorPoint` has no point for comment, selection or area — each layer
-    // calls `captureTarget` itself at placement time — so with canvas marks now
-    // excluded there is nothing left for `attachTarget` to bind. This pins that
-    // down rather than leaving a hit test that never runs.
-    mount('<h1 id="hero">Pricing</h1>');
-    layout(pick('#hero'), { x: 100, y: 200, width: 400, height: 100 });
-    let probed = 0;
-    Object.defineProperty(document, 'elementsFromPoint', {
-      value: () => {
-        probed++;
-        return [pick('#hero')];
-      },
-      configurable: true,
-    });
-
-    const op = areaOp();
-    expect('target' in op).toBe(false); // the shape the tools really commit
-    attachTarget(op, ctx);
-    expect(op.target).toBeUndefined();
-    expect(probed).toBe(0);
-  });
-
-  test('leaves an op that already carries a target alone', () => {
-    mount('<h1 id="hero">Pricing</h1>');
-    stack([pick('#hero')]);
-    const existing = { selector: '#kept', tag: 'h1', markdown: '' };
-    const op = areaOp({ target: existing });
-    attachTarget(op, ctx);
-    expect(op.target).toBe(existing);
-  });
-
-  test('leaves the op unbound when nothing real sits under it', () => {
-    mount('<main></main>');
-    stack([document.body, document.documentElement]);
-    const op = areaOp();
-    attachTarget(op, ctx);
-    expect(op.target).toBeUndefined();
-  });
-
-  test('leaves an op with no anchor point unbound', () => {
-    mount('<h1 id="hero">Pricing</h1>');
-    stack([pick('#hero')]);
-    // A guide has no representative point to bind to.
-    const guide: GuideOp = {
-      id: 'g1',
-      color: '#000',
-      lineWidth: 1,
-      tool: 'guide',
-      orientation: 'vertical',
-      position: 10,
-    };
-    expect(() => attachTarget(guide, ctx)).not.toThrow();
-  });
-});
-
-describe('commitOp', () => {
-  test('pushes the op through the shared store', () => {
-    mount('<h1 id="hero">Pricing</h1>');
-    layout(pick('#hero'), { x: 100, y: 200, width: 400, height: 100 });
-    Object.defineProperty(document, 'elementsFromPoint', { value: () => [pick('#hero')], configurable: true });
-
-    operations.value = [];
-    const op: AreaOp = {
-      id: 'a1',
-      color: '#000',
-      lineWidth: 2,
-      tool: 'area',
-      startX: 140,
-      startY: 220,
-      endX: 240,
-      endY: 320,
-      ts: 0,
-    };
-    commitOp(op, ctx);
-
-    expect(operations.value).toEqual([op]);
-    // Binding is `attachTarget`'s job, and it currently binds nothing (see above).
-    expect(op.target).toBeUndefined();
   });
 });

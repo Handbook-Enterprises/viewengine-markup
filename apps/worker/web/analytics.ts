@@ -11,7 +11,10 @@
 // aggregate counters, not visitors — and honour Do Not Track.
 
 import { type AnalyticsProps, type Surface, setAnalytics } from '@ext/lib/analytics';
-import { parseShareRef, type ShareRef } from '@ext/lib/share';
+import { parseShareRef, type ShareRef } from '@marklayer/brand/links';
+import type { CaptureResult } from 'posthog-js';
+import { redactSharePath } from '../shared/demo-room';
+import { RELAY_PREFIX } from '../shared/posthog-relay-path';
 
 type Props = AnalyticsProps;
 type Role = 'editor' | 'viewer';
@@ -24,7 +27,21 @@ const queue: Array<[string, Props | undefined]> = [];
 let posthog: Posthog | null = null;
 /** Set once analytics can never load — opted out, no key, or the import failed. */
 let dropping = false;
+/** Set once the tab is reloading onto a new build; the outgoing one's errors are not worth reporting. */
+let reloading = false;
 let surface: Surface = 'viewer';
+
+/**
+ * Errors with no bug behind them: Chrome's ResizeObserver notice, and the rejection
+ * Outlook's Safe Links scanner throws while it previews a shared link.
+ */
+const NOISE = /ResizeObserver loop|Object Not Found Matching Id:\d+, MethodName:update/;
+
+function isNoise(e: CaptureResult): boolean {
+  const list: unknown = e.properties.$exception_list;
+  if (!Array.isArray(list)) return false;
+  return list.some((x: unknown) => typeof x === 'object' && x !== null && 'value' in x && NOISE.test(String(x.value)));
+}
 
 /**
  * Editor or read-only viewer, as a per-event label — not an identity. DAU/WAU and
@@ -34,7 +51,7 @@ let surface: Surface = 'viewer';
  */
 let role: Role = 'editor';
 
-/** Called from signals.ts, which cannot be imported here — it imports `capture`. */
+/** Called from boot.ts, since viewer state cannot be imported here: it imports `captureOnce`. */
 export function setRole(next: Role): void {
   role = next;
 }
@@ -92,16 +109,18 @@ function hasOptedOut(): boolean {
 
 /**
  * Reduce any absolute URL to origin + path. Drops `?url=<annotated page>` and
- * `#id=<room secret>` on the viewer, and search terms off inbound referrers.
+ * `#id=<room secret>` on the viewer, and search terms off inbound referrers. The
+ * room id now rides in the path (`/s/<id>`), so that is redacted too, in a bare
+ * path like `$pathname` as well as in a full URL.
  */
 function stripUrl(value: string): string {
   // posthog-js hands us ~20 string props per autocaptured event ($browser, $os,
   // $screen_*, …) and almost none are URLs. Without this guard every one of
   // them constructs and unwinds a TypeError.
-  if (!value.includes('://')) return value;
+  if (!value.includes('://')) return redactSharePath(value);
   try {
     const u = new URL(value);
-    return `${u.origin}${u.pathname}`;
+    return `${u.origin}${redactSharePath(u.pathname)}`;
   } catch {
     return value;
   }
@@ -151,7 +170,11 @@ export function captureOnce(event: string, props?: Props): void {
   capture(event, props);
 }
 
-export function initAnalytics({ key, host, surface: from }: { key?: string; host?: string; surface: Surface }): void {
+export function markReloading(): void {
+  reloading = true;
+}
+
+export function initAnalytics({ key, surface: from }: { key?: string; surface: Surface }): void {
   surface = from;
   // Ahead of the opt-out return below: the URL gets cleaned whether or not
   // anything is ever reported from this page.
@@ -167,17 +190,24 @@ export function initAnalytics({ key, host, surface: from }: { key?: string; host
   // what makes their events countable on the web. See @ext/lib/analytics.
   setAnalytics({ sink: capture, surface: from });
 
+  // The demo frame shares the visitor with the landing page around it, so its
+  // own pageview doubled every landing visit and dragged bounce rate toward zero.
+  const pageEvents = from !== 'demo';
   const load = async () => {
     const mod = await import('posthog-js');
     posthog = mod.default as Posthog;
     posthog.init(key, {
-      api_host: host,
+      api_host: RELAY_PREFIX,
+      ui_host: 'https://us.posthog.com',
       defaults: '2026-01-30',
       ip: false,
       autocapture: false,
-      capture_pageview: true,
-      capture_pageleave: true,
+      capture_pageview: pageEvents,
+      capture_pageleave: pageEvents,
       capture_exceptions: true,
+      // main.tsx's stale-chunk reload lets the failed import throw on its way out, so
+      // without this every tab it rescues also files an error.
+      before_send: (e: CaptureResult | null) => (e?.event === '$exception' && (reloading || isNoise(e)) ? null : e),
       // No person records: events are counted, nobody is profiled. Also stops
       // posthog-js writing the identity cookie, so the viewer stays cookieless.
       person_profiles: 'never',

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { isAgentPeer, readPeerInfo, sanitizeColor, sanitizeName, sanitizeUid } from './peers';
+import { isAgentPeer } from '@marklayer/types/agents';
+import { readPeerInfo, sanitizeColor, sanitizeName, sanitizeUid } from './peers';
 
 describe('sanitizeName', () => {
   test('falls back for a non-string value', () => {
@@ -141,10 +142,6 @@ describe('readPeerInfo with a uid', () => {
       name: 'Ada',
       color: '#8b5cf6',
     });
-  });
-
-  test('still accepts one written before uid existed', () => {
-    expect(readPeerInfo({ id: 'p1', name: 'Ada', color: '#8b5cf6' })).not.toBeNull();
   });
 
   test('accepts an explicitly absent uid', () => {

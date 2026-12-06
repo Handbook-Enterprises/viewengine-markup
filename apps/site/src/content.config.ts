@@ -37,15 +37,22 @@ const articleBase = {
   bottomLine: z.string(),
   published: isoDate,
   modified: isoDate,
-  /** YouTube video id or full watch/embed URL for an optional demo embed. */
-  video: z.string().optional(),
   faq,
+};
+
+/** Per-page overrides for compare and alternatives, whose heading and lede are otherwise generated. */
+const overrides = {
+  /** Replaces the generated heading when the search phrase needs to be in it. */
+  h1: z.string().optional(),
+  /** Takes over the lede (styled for three sentences), so the body renders as ordinary sections. */
+  intro: z.string().optional(),
 };
 
 const compare = defineCollection({
   loader: glob({ pattern: '**/*.md', base: './src/content/compare' }),
   schema: z.object({
     ...articleBase,
+    ...overrides,
     competitor: z.string(),
     competitorTagline: z.string(),
     homepage: z.url().optional(),
@@ -60,11 +67,23 @@ const alternatives = defineCollection({
   loader: glob({ pattern: '**/*.md', base: './src/content/alternatives' }),
   schema: z.object({
     ...articleBase,
+    ...overrides,
     target: z.string(),
     homepage: z.url().optional(),
     /** One-liner for the /alternatives hub, so the hub does not duplicate this page's intro. */
     hubBlurb: z.string().optional(),
-    options: z.array(z.object({ name: z.string(), url: href.optional(), pitch: z.string(), bestFor: z.string() })),
+    options: z.array(
+      z.object({
+        name: z.string(),
+        /** The option's `/vs/<slug>` page, which also supplies its price. */
+        compare: z.string().optional(),
+        /** MarkLayer's own row. */
+        self: z.literal(true).optional(),
+        url: href.optional(),
+        pitch: z.string(),
+        bestFor: z.string(),
+      }),
+    ),
   }),
 });
 
@@ -73,6 +92,8 @@ const useCases = defineCollection({
   schema: z.object({
     ...articleBase,
     h1: z.string(),
+    /** Short sidebar label, for a heading too long to sit in a 240px column. */
+    nav: z.string().optional(),
     audience: z.string(),
     problem: z.string(),
     why: z.array(z.string()),
@@ -90,6 +111,8 @@ const guides = defineCollection({
   schema: z.object({
     ...articleBase,
     h1: z.string(),
+    /** Short sidebar label, for a heading too long to sit in a 240px column. */
+    nav: z.string().optional(),
     intro: z.string(),
   }),
 });

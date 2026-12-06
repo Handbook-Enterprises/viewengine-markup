@@ -86,14 +86,16 @@ export async function handleAuthorize({
   env,
 }: {
   request: Request;
-  env: { DB: D1Database; OAUTH_PROVIDER: OAuthHelpers };
+  env: { DB: D1Database; OAUTH_PROVIDER?: OAuthHelpers };
 }): Promise<Response> {
+  const provider = env.OAUTH_PROVIDER;
+  if (!provider) return new Response('OAuth is not configured', { status: 500 });
   const url = new URL(request.url);
   // Parse from a GET of the same URL on both legs, so the POST cannot smuggle
   // in a different client or redirect than the one the user was shown.
   let oauthRequest: AuthRequest;
   try {
-    oauthRequest = await env.OAUTH_PROVIDER.parseAuthRequest(new Request(url.toString()));
+    oauthRequest = await provider.parseAuthRequest(new Request(url.toString()));
   } catch (error) {
     if (!isAuthorizationError(error)) throw error;
     if (!error.redirectUri) return page('Error', `<h1>Can't connect</h1><p>${escapeHtml(error.description)}</p>`);
@@ -105,7 +107,7 @@ export async function handleAuthorize({
     return Response.redirect(redirect.toString(), 302);
   }
 
-  const client = await env.OAUTH_PROVIDER.lookupClient(oauthRequest.clientId);
+  const client = await provider.lookupClient(oauthRequest.clientId);
   if (!client) return page('Error', "<h1>Can't connect</h1><p>Unknown OAuth client.</p>");
 
   const user = await userFromCookieHeader({ header: request.headers.get('cookie'), db: env.DB });
@@ -121,12 +123,30 @@ export async function handleAuthorize({
   if (form.get('decision') !== 'allow') return errorRedirect(oauthRequest, 'access_denied');
 
   const props: McpProps = { userId: user.id, email: user.email };
-  const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
+  const { redirectTo } = await provider.completeAuthorization({
     request: oauthRequest,
     userId: user.id,
     metadata: { clientName: client.clientName },
     scope: oauthRequest.scope,
     props,
+    // By default a new grant revokes the user's earlier grants for the same
+    // client. A Client ID Metadata Document client_id (an https URL with a
+    // path) is shared by every installation of that client, so revoking would
+    // sign the user out of all its other connections: connecting a second
+    // ViewEngine Brain workspace logged the first one out. Keep those grants;
+    // they end when they expire or the client revokes them. Newer releases of
+    // workers-oauth-provider default to this for such clients.
+    revokeExistingGrants: !isSharedClientId(oauthRequest.clientId),
   });
   return Response.redirect(redirectTo, 302);
+}
+
+/** True for a Client ID Metadata Document client_id: an https URL with a path. */
+export function isSharedClientId(clientId: string): boolean {
+  try {
+    const url = new URL(clientId);
+    return url.protocol === 'https:' && url.pathname !== '/' && url.pathname !== '';
+  } catch {
+    return false;
+  }
 }

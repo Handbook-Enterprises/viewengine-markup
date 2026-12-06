@@ -1,5 +1,13 @@
-import { FINGERPRINT_LEN, normalizeText, type TargetElement } from '@marklayer/types';
+import {
+  type ElementDetails,
+  FINGERPRINT_LEN,
+  normalizeText,
+  type TargetElement,
+  taskNote,
+} from '@marklayer/types/ops';
+import { captureElementDetails, summarizeText } from './element-details';
 import { detectFrameworkComponent, type FrameworkComponent } from './fiber-bridge';
+import { isInsideMarkLayer } from './overlay-mount';
 import { scrollOffset } from './scroller';
 
 export type { FrameworkComponent } from './fiber-bridge';
@@ -15,9 +23,8 @@ export { FINGERPRINT_LEN, normalizeText };
  */
 export function isExtensionElement(el: Element | null): boolean {
   if (!el) return true;
-  if (el.tagName === 'MARK-LAYER') return true;
   if (el.hasAttribute?.('data-marklayer-inspect')) return true;
-  return !!el.closest?.('mark-layer');
+  return isInsideMarkLayer(el);
 }
 
 /**
@@ -36,7 +43,6 @@ export function pickElementAtPoint(x: number, y: number, doc: Document = documen
   return null;
 }
 
-/** Normalized short text fingerprint for fallback element resolution. */
 export function textFingerprint(el: Element): string | undefined {
   const raw = el instanceof HTMLElement ? el.innerText : (el.textContent ?? '');
   if (!raw) return undefined;
@@ -80,10 +86,14 @@ export function captureTarget({
   const o = scrollOffset(win);
   const docX = rect.x + o.x;
   const docY = rect.y + o.y;
+  const component = detectFrameworkComponent(el);
+  const textSummary = summarizeText(el);
+  const details = captureElementDetails({ el, component, text: textSummary });
   return {
+    ...details,
     selector,
     tag: el.tagName.toLowerCase(),
-    markdown: formatForAI(el, selector, { selectedText }),
+    markdown: formatForAI(el, selector, { selectedText, component, textSummary, details }),
     rect: { x: docX, y: docY, width: rect.width, height: rect.height },
     offsetX: anchor ? anchor.x - docX : undefined,
     offsetY: anchor ? anchor.y - docY : undefined,
@@ -450,32 +460,40 @@ const NON_TEXT_TAGS = new Set(['img', 'video', 'audio', 'iframe', 'canvas', 'svg
 const FLEX_LAYOUT_KEYS = ['flex-direction', 'align-items', 'justify-content', 'flex-wrap', 'gap'] as const;
 const GRID_LAYOUT_KEYS = ['grid-template-columns', 'grid-template-rows', 'gap'] as const;
 
-let _tailwindCache: boolean | null = null;
+// Per document, not per module: the web viewer's frame navigates under one long-lived module.
+// A no is kept only until the sheet count moves, so a stylesheet still loading cannot pin it.
+const tailwindPages = new WeakMap<Document, { found: boolean; sheets: number }>();
+
+function sheetHasTailwind(sheet: CSSStyleSheet | null): boolean {
+  if (!sheet) return false;
+  try {
+    const rules = sheet.cssRules;
+    const limit = Math.min(rules.length, 50);
+    for (let i = 0; i < limit; i++) {
+      if (rules[i]?.cssText.includes('--tw-')) return true;
+    }
+  } catch {
+    // Cross-origin stylesheet: can't read
+  }
+  return false;
+}
 
 /**
  * Detect whether the page uses Tailwind by sniffing its preflight signature in any
  * accessible stylesheet — Tailwind 3+ emits `--tw-*` custom properties on `*` selectors.
- * Cached at module level (fresh per page navigation, since content scripts are re-injected).
  * Skips cross-origin stylesheets (cssRules access throws).
  */
 export function detectTailwind(doc: Document = document): boolean {
-  if (_tailwindCache !== null) return _tailwindCache;
-  for (const sheet of doc.styleSheets) {
-    try {
-      const rules = sheet.cssRules;
-      const limit = Math.min(rules.length, 50);
-      for (let i = 0; i < limit; i++) {
-        if (rules[i]?.cssText.includes('--tw-')) {
-          _tailwindCache = true;
-          return true;
-        }
-      }
-    } catch {
-      // Cross-origin stylesheet — can't read
-    }
-  }
-  _tailwindCache = false;
-  return false;
+  const known = tailwindPages.get(doc);
+  if (known && (known.found || known.sheets === doc.styleSheets.length)) return known.found;
+  // Not our own Tailwind: WXT hoists the overlay's `@property --tw-*` rules into the page, as
+  // they do nothing inside a shadow root (wxt/utils/content-script-ui/shadow-root). Counted,
+  // they made every page read as Tailwind.
+  const found = Array.from(
+    doc.querySelectorAll<HTMLStyleElement | HTMLLinkElement>('style, link[rel~="stylesheet"]'),
+  ).some((el) => !el.hasAttribute('wxt-shadow-root-document-styles') && sheetHasTailwind(el.sheet));
+  tailwindPages.set(doc, { found, sheets: doc.styleSheets.length });
+  return found;
 }
 
 /**
@@ -556,26 +574,6 @@ export function shortClassLabel(el: Element, max = 2): string {
 
 export const ELEMENT_INSPECTOR_HEADING = '## Element Inspector';
 
-const TEXT_MAX = 120;
-// Sample more than TEXT_MAX × ratio so whitespace can't hide non-WS content past the cut.
-// Picking <body> or large articles otherwise rebuilds MB-sized strings just to slice 120 chars.
-const TEXT_SAMPLE = TEXT_MAX * 8;
-
-/**
- * Collapse whitespace and truncate element text to a short, single-line summary.
- * Uses innerText (not textContent) so block-level boundaries become spaces — otherwise
- * "<h2>Step 2</h2><h3>02</h3>Tell us..." renders as "Step 202Tell us...".
- * innerText forces a layout, but inspector picks are infrequent.
- */
-function summarizeText(el: Element): { text: string; truncated: boolean } {
-  const raw = el instanceof HTMLElement ? el.innerText : (el.textContent ?? '');
-  const cleaned = raw.slice(0, TEXT_SAMPLE).replace(/\s+/g, ' ').trim();
-  return {
-    text: cleaned.slice(0, TEXT_MAX),
-    truncated: cleaned.length > TEXT_MAX,
-  };
-}
-
 export interface FormatForAIOptions {
   styles?: Record<string, string>;
   rect?: { width: number; height: number };
@@ -585,6 +583,8 @@ export interface FormatForAIOptions {
   textSummary?: { text: string; truncated: boolean };
   /** Pre-computed CSS stack; pass `null` to skip detection, omit to detect lazily. */
   cssStack?: CssStack | null;
+  /** Pre-captured element details; omit to capture. */
+  details?: ElementDetails;
   /** Verbatim text the user highlighted, included so AI agents can grep for the exact string. */
   selectedText?: string;
   /**
@@ -602,7 +602,6 @@ export type OutputDetail = 'compact' | 'standard' | 'detailed' | 'forensic';
 const DETAIL_RANK: Record<OutputDetail, number> = { compact: 0, standard: 1, detailed: 2, forensic: 3 };
 const atLeast = (level: OutputDetail, threshold: OutputDetail) => DETAIL_RANK[level] >= DETAIL_RANK[threshold];
 
-/** Format element info as markdown for AI tools */
 export function formatForAI(el: Element, selector: string, opts: FormatForAIOptions = {}): string {
   const detail: OutputDetail = opts.detail ?? 'standard';
   const dims = opts.rect ?? el.getBoundingClientRect();
@@ -633,8 +632,21 @@ export function formatForAI(el: Element, selector: string, opts: FormatForAIOpti
   const dpr = win.devicePixelRatio;
   const dprPart = dpr !== 1 ? ` @ ${dpr}x` : '';
   md += `**Viewport:** ${win.innerWidth}×${win.innerHeight}px${dprPart}\n`;
-  const { text, truncated } = opts.textSummary ?? summarizeText(el);
+  const textSummary = opts.textSummary ?? summarizeText(el);
+  const { text, truncated } = textSummary;
   if (text) md += `**Text:** "${truncated ? `${text}…` : text}"\n`;
+  const details = opts.details ?? captureElementDetails({ el, component: fwc, text: textSummary });
+  if (details.id) md += `**Id:** ${details.id}\n`;
+  if (details.classes?.length) md += `**Classes:** ${details.classes.join(' ')}\n`;
+  if (details.attributes) {
+    const attrs = Object.entries(details.attributes).map(([k, v]) => `${k}="${v}"`);
+    md += `**Attributes:** ${attrs.map((a) => `\`${a}\``).join(' ')}\n`;
+  }
+  if (details.styles) {
+    md += `**Styles:** \`${Object.entries(details.styles)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join('; ')}\`\n`;
+  }
   if (opts.selectedText) {
     // Collapse internal newlines so the quote stays on one line for grep-friendly AI output.
     const oneLine = opts.selectedText.replace(/\s+/g, ' ').trim();
@@ -684,7 +696,6 @@ export function formatForAI(el: Element, selector: string, opts: FormatForAIOpti
 
 export type CssStack = 'Tailwind';
 
-/** Snapshot element data for the inspector panel */
 export interface SelectedInfo {
   selector: string;
   tag: string;
@@ -697,11 +708,13 @@ export interface SelectedInfo {
   viewport: { width: number; height: number; dpr: number };
   component: FrameworkComponent | null;
   cssStack: CssStack | null;
+  /** Structured fields in `target` shape, for the inspect op. */
+  details: ElementDetails;
 }
 
 /**
  * Structured view of a comment whose body was generated by `formatForAI`. Used
- * by `CommentPin` to render the hover card with the same labeled layout as the
+ * by `CommentPinCard` to render the hover card with the same labeled layout as the
  * live Inspect panel instead of dumping a wall of markdown.
  */
 export interface ParsedInspectorComment {
@@ -719,15 +732,7 @@ const INSPECTOR_MARKUP_RE = /\n\*\*Markup:\*\*\s*\n```html\n([\s\S]*?)\n```/;
 export function parseInspectorComment(text: string): ParsedInspectorComment | null {
   if (!text.includes(ELEMENT_INSPECTOR_HEADING)) return null;
 
-  let task: string | null = null;
-  let body = text;
-  if (text.startsWith('## Task')) {
-    const split = text.indexOf(ELEMENT_INSPECTOR_HEADING);
-    if (split > 0) {
-      task = text.slice('## Task'.length, split).trim() || null;
-      body = text.slice(split);
-    }
-  }
+  const { task, body } = taskNote.parse({ text, bodyHeading: ELEMENT_INSPECTOR_HEADING });
 
   const markupMatch = body.match(INSPECTOR_MARKUP_RE);
   const markup = markupMatch?.[1]?.trim() ?? null;
@@ -751,6 +756,7 @@ export function snapshotElement(
   const styles = getKeyStyles(el);
   const component = detectFrameworkComponent(el);
   const textSummary = summarizeText(el);
+  const details = captureElementDetails({ el, component, text: textSummary });
   const cssStack: CssStack | null = detectTailwind(el.ownerDocument) ? 'Tailwind' : null;
   const win = el.ownerDocument.defaultView ?? window;
   return {
@@ -761,46 +767,18 @@ export function snapshotElement(
     rect: viewportRect,
     styles,
     text: textSummary.text,
-    markdown: formatForAI(el, selector, { styles, rect: viewportRect, component, textSummary, cssStack, detail }),
+    markdown: formatForAI(el, selector, {
+      styles,
+      rect: viewportRect,
+      component,
+      textSummary,
+      cssStack,
+      detail,
+      details,
+    }),
+    details,
     viewport: { width: win.innerWidth, height: win.innerHeight, dpr: win.devicePixelRatio },
     component,
     cssStack,
-  };
-}
-
-export interface BoxModelRects {
-  marginBox: { x: number; y: number; w: number; h: number };
-  borderBox: { x: number; y: number; w: number; h: number };
-  paddingBox: { x: number; y: number; w: number; h: number };
-  contentBox: { x: number; y: number; w: number; h: number };
-}
-
-/** Compute 4 nested box-model rects from an element's bounding rect + computed styles */
-export function getBoxModel(el: Element): BoxModelRects {
-  const rect = el.getBoundingClientRect();
-  const cs = getComputedStyle(el);
-  const mt = parseFloat(cs.marginTop) || 0;
-  const mr = parseFloat(cs.marginRight) || 0;
-  const mb = parseFloat(cs.marginBottom) || 0;
-  const ml = parseFloat(cs.marginLeft) || 0;
-  const bt = parseFloat(cs.borderTopWidth) || 0;
-  const br = parseFloat(cs.borderRightWidth) || 0;
-  const bb = parseFloat(cs.borderBottomWidth) || 0;
-  const blw = parseFloat(cs.borderLeftWidth) || 0;
-  const pt = parseFloat(cs.paddingTop) || 0;
-  const pr = parseFloat(cs.paddingRight) || 0;
-  const pb = parseFloat(cs.paddingBottom) || 0;
-  const plv = parseFloat(cs.paddingLeft) || 0;
-
-  return {
-    marginBox: { x: rect.left - ml, y: rect.top - mt, w: rect.width + ml + mr, h: rect.height + mt + mb },
-    borderBox: { x: rect.left, y: rect.top, w: rect.width, h: rect.height },
-    paddingBox: { x: rect.left + blw, y: rect.top + bt, w: rect.width - blw - br, h: rect.height - bt - bb },
-    contentBox: {
-      x: rect.left + blw + plv,
-      y: rect.top + bt + pt,
-      w: rect.width - blw - br - plv - pr,
-      h: rect.height - bt - bb - pt - pb,
-    },
   };
 }

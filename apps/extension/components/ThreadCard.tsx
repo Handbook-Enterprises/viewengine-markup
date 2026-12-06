@@ -1,16 +1,22 @@
-import { type CommentPriority, cn } from '@marklayer/types';
+import type { CommentPriority } from '@marklayer/types/ops';
+import { cn } from '@marklayer/ui/cn';
+import { useSignalEffect } from '@preact/signals';
 import { Trash2 } from 'lucide-preact';
 import { useCallback, useRef, useState } from 'preact/hooks';
+import { track } from '../lib/analytics';
 import { composerCls, textareaBareCls, trim } from '../lib/buttons';
+import { replyRequest } from '../lib/checkFix';
 import { geist } from '../lib/geist';
 import { glass } from '../lib/glass';
-import { pushReply } from '../lib/state';
+import { pushReply } from '../lib/ops';
+import { canWrite } from '../lib/session-rights';
 import { timeAgo } from '../lib/time';
 import type { CommentOp } from '../lib/types';
 import { AttachmentGallery, AttachmentThumbs, ComposerActions, useAttachments } from './AttachmentPicker';
 import { MentionText } from './MentionText';
 import { MentionTextarea, useMentions } from './MentionTextarea';
 import { PriorityBadge } from './PriorityPicker';
+import { Reactions } from './Reactions';
 
 /**
  * The parts every annotation thread card is assembled from — comment pins and
@@ -116,6 +122,7 @@ export function ThreadReplies({
             <MentionText text={reply.text} mentions={reply.mentions} />
           </p>
           {reply.attachments && <AttachmentGallery ids={reply.attachments} resolveUrl={resolveUrl} />}
+          <Reactions class="mt-1.5" opId={reply.id} reactions={reply.reactions} />
         </div>
       ))}
     </>
@@ -147,7 +154,7 @@ export function ReplyComposer({
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLTextAreaElement | null>(null);
   const { mentionProps, mentions } = useMentions();
-  const attachments = useAttachments(upload);
+  const attachments = useAttachments({ upload });
 
   // Focus from the ref callback rather than an effect: the textarea only exists
   // once `open` flips, so there is nothing to focus at the click that opens it.
@@ -156,14 +163,28 @@ export function ReplyComposer({
     el?.focus();
   }, []);
 
+  // "Not fixed" asks for this box by thread id; opening it focuses via `mount`.
+  useSignalEffect(() => {
+    if (replyRequest.value !== parent.id) return;
+    replyRequest.value = null;
+    setOpen(true);
+  });
+
   const submit = () => {
     const text = boxRef.current?.value.trim();
     if (!text || attachments.uploading) return;
     pushReply({ parent, text, mentions: mentions(), attachments: attachments.ids });
+    track('reply_submitted', { chars: text.length, has_attachment: attachments.ids.length > 0 });
     attachments.reset();
     setOpen(false);
   };
 
+  const cancel = () => {
+    track('reply_cancelled');
+    setOpen(false);
+  };
+
+  if (!canWrite.value) return null;
   if (!open)
     return (
       <div class="flex items-center gap-2 px-3.5 py-2.5">
@@ -190,13 +211,13 @@ export function ReplyComposer({
               submit();
             } else if (e.key === 'Escape') {
               e.preventDefault();
-              setOpen(false);
+              cancel();
             }
           }}
           onPaste={(e) => attachments.onPaste(e)}
         />
         <AttachmentThumbs attachments={attachments} resolveUrl={resolveUrl} class="px-2.5" />
-        <ComposerActions attachments={attachments} onCancel={() => setOpen(false)} onSubmit={submit} />
+        <ComposerActions attachments={attachments} onCancel={cancel} onSubmit={submit} />
       </div>
     </div>
   );

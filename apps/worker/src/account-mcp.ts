@@ -1,11 +1,14 @@
-import { callRoomTool, describedSchema, TOOLS, type ToolContent, type ToolSpec } from '@marklayer/agent-tools';
-import { isNewShareId } from '@marklayer/types';
+import { callTool, MCP_SERVER_VERSION, type ToolContent, type ToolSpec, toolsFor } from '@marklayer/agent-tools';
+import { parseRoomRef } from '@marklayer/brand/links';
 import { McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { nanoid } from 'nanoid';
-import type { AnnotationRoom } from './annotation-room';
+import { z } from 'zod/mini';
 import { ownedStore } from './auth/store';
-import { WorkerRoom } from './mcp';
-import type { fetchPage } from './proxy';
+import type { Env, WaitUntil } from './env';
+import { agentIdentityFrom, openRoom } from './lock/gate';
+import { describedSchema, loadRoom, mcpSession, type PageSettings } from './mcp';
+import { captureServer } from './posthog';
+import { createPreviewRoom } from './preview';
 import { annotationStore } from './store';
 import { publicToolName, publicToolText } from './tool-names';
 
@@ -19,10 +22,8 @@ import { publicToolName, publicToolText } from './tool-names';
  * the board instead of the URL doing it.
  */
 
-type McpEnv = Parameters<typeof fetchPage>[0]['env'] & {
-  DB: D1Database;
-  ANNOTATION_ROOM: DurableObjectNamespace<AnnotationRoom>;
-};
+type McpEnv = PageSettings &
+  Pick<Env['Bindings'], 'DB' | 'ANNOTATION_ROOM' | 'UPLOAD_BUDGET' | 'POSTHOG_KEY' | 'POSTHOG_HOST'>;
 
 /** What the OAuth grant carries into every `/mcp` request, set in oauth.ts. */
 export interface McpProps {
@@ -30,22 +31,10 @@ export interface McpProps {
   email: string;
 }
 
-const text = (value: unknown, isError = false): ToolContent => ({
+const text = ({ value, isError = false }: { value: unknown; isError?: boolean }): ToolContent => ({
   content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
   ...(isError ? { isError: true } : {}),
 });
-
-/** A bare id, or a share link like https://markup.viewengine.dev/s/abc123. */
-export function parseRoomRef(input: string): string | null {
-  const trimmed = input.trim();
-  if (!trimmed) return null;
-  if (!trimmed.includes('/')) return trimmed;
-  try {
-    return new URL(trimmed).pathname.match(/\/s\/([^/]+)/)?.[1] ?? null;
-  } catch {
-    return null;
-  }
-}
 
 const ROOM_PROPERTY = {
   type: 'string',
@@ -61,25 +50,37 @@ function withRoom(schema: ToolSpec['inputSchema']): ToolSpec['inputSchema'] {
   };
 }
 
-async function roomStub(env: McpEnv, id: string) {
-  // Same door as getRoomStub in index.ts: never open a room on a guessable id.
-  if (!isNewShareId(id) && !(await annotationStore(env.DB).exists(id))) return null;
-  return env.ANNOTATION_ROOM.get(env.ANNOTATION_ROOM.idFromName(id));
+const roomArgs = z.looseObject({ room: z.optional(z.unknown()) });
+const createBoardArgs = z.object({ url: z.string() });
+
+/** An http(s) page to open a board on, or null. */
+function boardUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 function buildAccountServer({
   env,
+  ctx,
   props,
   apiBase,
   agentId,
+  session,
 }: {
   env: McpEnv;
+  ctx: WaitUntil;
   props: McpProps;
   apiBase: string;
   agentId: string;
+  session: string;
 }): McpServer {
-  const server = new McpServer({ name: 'viewengine-markup', version: '1.0.0' });
+  const server = new McpServer({ name: 'viewengine-markup', version: MCP_SERVER_VERSION });
   const shareUrl = (id: string) => `${apiBase}/s/${id}`;
+  const user = { id: props.userId, email: props.email };
 
   server.registerTool(
     'markup_list_boards',
@@ -90,7 +91,7 @@ function buildAccountServer({
     },
     async (): Promise<ToolContent> => {
       const links = await ownedStore(env.DB).listAnnotations(props.userId);
-      return text(links.map((link) => ({ ...link, link: shareUrl(link.id) })));
+      return text({ value: links.map((link) => ({ ...link, link: shareUrl(link.id) })) });
     },
   );
 
@@ -107,65 +108,111 @@ function buildAccountServer({
       }),
     },
     async (args: unknown): Promise<ToolContent> => {
-      const raw = (args as { url?: unknown } | null)?.url;
-      let url: string;
-      try {
-        const parsed = new URL(typeof raw === 'string' ? raw.trim() : '');
-        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('scheme');
-        url = parsed.toString();
-      } catch {
-        return text('`url` must be an http(s) URL.', true);
-      }
+      const parsed = createBoardArgs.safeParse(args);
+      const url = parsed.success ? boardUrl(parsed.data.url) : null;
+      if (!url) return text({ value: '`url` must be an http(s) URL.', isError: true });
       const id = nanoid();
-      const store = annotationStore(env.DB);
-      if (!(await store.put({ id, ops: [], url, width: null, expiresAt: null }))) {
-        return text('Could not create the board.', true);
-      }
+      const created = await annotationStore(env.DB).create({ id, ops: [], url, width: null, expiresAt: null });
+      if (!created) return text({ value: 'Could not create the board.', isError: true });
       await ownedStore(env.DB).claimAnnotation({ id, ownerId: props.userId });
-      return text({ id, url, link: shareUrl(id) });
+      return text({ value: { id, url, link: shareUrl(id) } });
     },
   );
 
-  for (const tool of TOOLS) {
-    // The room is an argument on every call here, so there is nothing to connect to.
-    if (tool.name === 'marklayer_connect_room') continue;
+  for (const tool of toolsFor('http')) {
+    // Makes a room rather than working one, so it takes no `room`.
+    const needsRoom = tool.name !== 'marklayer_share_preview';
     server.registerTool(
       publicToolName(tool.name),
-      { description: publicToolText(tool.description), inputSchema: describedSchema(withRoom(tool.inputSchema)) },
+      {
+        description: publicToolText(tool.description),
+        inputSchema: describedSchema(needsRoom ? withRoom(tool.inputSchema) : tool.inputSchema),
+        annotations: tool.annotations,
+      },
       async (args: unknown): Promise<ToolContent> => {
-        const { room: ref, ...rest } = (args ?? {}) as { room?: unknown } & Record<string, unknown>;
-        const id = typeof ref === 'string' ? parseRoomRef(ref) : null;
-        if (!id) return text('`room` must be a share link or board id.', true);
-        const stub = await roomStub(env, id);
-        if (!stub) return text(`No board with id ${id}.`, true);
-        const room = new WorkerRoom(stub, id, agentId, env, props.userId);
-        await room.load();
-        const answered = await callRoomTool({ name: tool.name, args: rest, room, apiBase });
-        return answered ?? text(`unknown tool: ${tool.name}`, true);
+        const started = Date.now();
+        let answered: ToolContent | null = null;
+        try {
+          answered = await runTool({ tool, args, needsRoom });
+        } finally {
+          captureServer(env, ctx, 'mcp_tool_called', {
+            tool: tool.name,
+            ok: answered !== null && !answered.isError,
+            duration_ms: Date.now() - started,
+          });
+        }
+        return answered ?? text({ value: `unknown tool: ${tool.name}`, isError: true });
       },
     );
   }
+
+  // The OAuth bearer token is not a room password: an empty header set keeps the
+  // door from counting it as a wrong guess, and the user's own rooms open by ownership.
+  const noPassword = new Headers();
+
+  const createPreview: Parameters<typeof callTool>[0]['createPreview'] = (request) =>
+    createPreviewRoom({ env, request, agentId, origin: apiBase, headers: noPassword });
+
+  async function runTool({
+    tool,
+    args,
+    needsRoom,
+  }: {
+    tool: ToolSpec;
+    args: unknown;
+    needsRoom: boolean;
+  }): Promise<ToolContent | null> {
+    if (!needsRoom) return callTool({ name: tool.name, args, room: null, apiBase, createPreview });
+    const parsed = roomArgs.safeParse(args ?? {});
+    const { room: ref, ...rest } = parsed.success ? parsed.data : {};
+    const id = typeof ref === 'string' ? parseRoomRef(ref) : null;
+    if (!id) return text({ value: '`room` must be a share link or board id.', isError: true });
+    const door = await openRoom({ env, id, headers: noPassword, ctx, user });
+    // A strong id with no row yet passes, as on `/s/:id/mcp`: the room comes into being on its first write.
+    if (!door.ok) return text({ value: `Cannot open board ${id}: ${door.reason}.`, isError: true });
+    const room = await loadRoom({
+      stub: door.stub,
+      roomId: id,
+      agentId,
+      session,
+      env,
+      readOnly: false,
+      as: { userId: props.userId },
+    });
+    return callTool({ name: tool.name, args: rest, room, apiBase, createPreview });
+  }
+
   return server;
 }
 
 export async function handleAccountMcpRequest({
   request,
   env,
+  ctx,
   props,
 }: {
   request: Request;
   env: McpEnv;
+  ctx: WaitUntil;
   props: McpProps;
 }): Promise<Response> {
   const url = new URL(request.url);
+  const { session, minted } = await mcpSession(request);
+  if (minted) captureServer(env, ctx, 'mcp_room_connected', { transport: 'account' });
   const server = buildAccountServer({
     env,
+    ctx,
     props,
     apiBase: url.origin,
-    agentId: url.searchParams.get('agent') ?? 'agent',
+    agentId: agentIdentityFrom(url.searchParams.get('agent') ?? undefined),
+    session,
   });
   // Stateless, like the per-board endpoint: nothing is held between requests.
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   await server.connect(transport);
-  return transport.handleRequest(request);
+  const response = await transport.handleRequest(request);
+  if (!minted) return response;
+  const named = new Response(response.body, response);
+  named.headers.set('Mcp-Session-Id', session);
+  return named;
 }
