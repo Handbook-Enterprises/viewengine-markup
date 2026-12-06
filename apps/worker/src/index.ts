@@ -1,7 +1,9 @@
+import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { HSTS } from '@marklayer/brand';
 import type { Context } from 'hono';
 import { Hono } from 'hono/tiny';
 import { RELAY_PREFIX } from '../shared/posthog-relay-path';
+import { handleAccountMcpRequest, type McpProps } from './account-mcp';
 import { agentSurface } from './agent-surface';
 import { api } from './api';
 import { auth } from './auth';
@@ -9,6 +11,7 @@ import { scheduled } from './cron';
 import type { Env } from './env';
 import { hostedPageRoutes } from './hosted-page';
 import { slackRoutes } from './integrations/slack-routes';
+import { handleAuthorize } from './oauth';
 import { ogRoutes } from './og-routes';
 import { relayToPosthog } from './posthog-relay';
 import { proxy } from './proxy';
@@ -66,6 +69,10 @@ app.route('/', sitePages);
 
 app.route('/auth', auth);
 
+// OAuth consent for the account-wide `/mcp`. The provider below owns every other
+// OAuth path (discovery, /oauth/token, /oauth/register) and `/mcp` itself.
+app.all('/authorize', (c) => handleAuthorize({ request: c.req.raw, env: c.env }));
+
 app.route('/integrations/slack', slackRoutes);
 
 // The dashboard is its own bundle (app.html), so `/app` resolves from the asset
@@ -80,4 +87,22 @@ app.get('/app/*', appShell);
 // Proxy + catch-all (must be last)
 app.route('/', proxy);
 
-export default { ...app, scheduled };
+const oauth = new OAuthProvider<Env['Bindings']>({
+  apiRoute: '/mcp',
+  apiHandler: {
+    fetch: (request, env, ctx) =>
+      handleAccountMcpRequest({ request, env, ctx, props: (ctx as ExecutionContext & { props: McpProps }).props }),
+  },
+  defaultHandler: { fetch: (request, env, ctx) => app.fetch(request, env, ctx) },
+  authorizeEndpoint: '/authorize',
+  tokenEndpoint: '/oauth/token',
+  clientRegistrationEndpoint: '/oauth/register',
+  clientIdMetadataDocumentEnabled: true,
+  scopesSupported: ['mcp'],
+  resourceMetadata: { scopes_supported: ['mcp'], resource_name: 'ViewEngine Markup' },
+});
+
+export default {
+  fetch: (request: Request, env: Env['Bindings'], ctx: ExecutionContext) => oauth.fetch(request, env, ctx),
+  scheduled,
+};

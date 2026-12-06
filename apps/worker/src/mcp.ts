@@ -22,10 +22,10 @@ import { outlinePage } from './page-outline';
 import { captureServer } from './posthog';
 import { createPreviewRoom } from './preview';
 import { fetchPage, type RelaySettings } from './proxy';
-import type { RoomStub } from './room-stub';
+import type { AgentAs, RoomStub } from './room-stub';
 
 /** An uploaded page is read from storage; anything else goes through the proxy. */
-type PageSettings = RelaySettings & Pick<Env['Bindings'], 'FILE_BUCKET'>;
+export type PageSettings = RelaySettings & Pick<Env['Bindings'], 'FILE_BUCKET'>;
 
 /**
  * Read a page through the proxy's own path, so it inherits the SSRF guard and the
@@ -51,14 +51,16 @@ export async function readRoomPage({ stub, env }: { stub: RoomStub; env: PageSet
 /**
  * A room reached by RPC instead of a socket. Nothing is held between calls: the Durable
  * Object keeps the state, so a request loads it into a core, acts, and goes away.
+ * `as` carries the signed-in user on the account-wide `/mcp` (account-mcp.ts).
  */
-async function loadRoom({
+export async function loadRoom({
   stub,
   roomId,
   agentId,
   session,
   env,
   readOnly,
+  as,
 }: {
   stub: RoomStub;
   roomId: string;
@@ -66,12 +68,13 @@ async function loadRoom({
   session: string;
   env: PageSettings;
   readOnly: boolean;
+  as?: AgentAs;
 }): Promise<RoomCore> {
   const peer = agentPresence({ agentId, session });
-  const { missed, ...snapshot } = await stub.join(peer);
+  const { missed, ...snapshot } = await stub.join(peer, as);
   let cursor = snapshot.cursor;
   const transport: RoomTransport = {
-    send: (msg) => stub.send(msg),
+    send: (msg) => stub.send(msg, as),
     // The room parks the wait, so each pass of the core's watch loop is one call rather than a poll.
     wait: async (ms) => {
       const result = await stub.watch({ timeoutMs: ms, since: cursor, peerId: peer.id });
@@ -94,7 +97,7 @@ async function loadRoom({
  * the Zod inputs that own the error text an agent reads. (Zod cannot fill this slot:
  * only the full package carries `~standard.jsonSchema`, and this repo ships `zod/mini`.)
  */
-function describedSchema(json: ToolSpec['inputSchema']) {
+export function describedSchema(json: ToolSpec['inputSchema']) {
   const convert = () => json;
   return {
     '~standard': {
@@ -161,7 +164,7 @@ const initializeRequest = z.object({ method: z.literal('initialize') });
  * here is only a name: minted on `initialize`, as the spec lets a server do, and sent back
  * by the client on every later request. Without this no HTTP client would ever have one.
  */
-async function mcpSession(request: Request): Promise<{ session: string; minted: boolean }> {
+export async function mcpSession(request: Request): Promise<{ session: string; minted: boolean }> {
   const sent = request.headers.get('mcp-session-id');
   if (sent && SESSION_ID.test(sent)) return { session: sent, minted: false };
   const body: unknown =

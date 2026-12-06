@@ -4,6 +4,8 @@
   "routes": [{ "pattern": "markup.viewengine.dev", "custom_domain": true }],
   "main": "src/index.ts",
   "compatibility_date": "2025-03-01",
+  // SSRF guard the OAuth provider needs before it fetches Client ID Metadata Documents.
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "observability": {
     "enabled": true,
     "logs": {
@@ -44,6 +46,10 @@
       "/app", // dashboard shell (app.html)
       "/app/*", // and its client-routed sub-paths, which have no asset of their own
       "/integrations/*", // the Slack app's OAuth and Events endpoints
+      // Account-wide MCP behind OAuth (src/oauth.ts). "/mcp" itself is in the site list below.
+      "/mcp/*",
+      "/authorize",
+      "/oauth/*",
       // apps/site's pages, for `Accept: text/markdown` (src/site-pages.ts). Mirrors
       // routes.json `pages` + `trees`; src/site-pages.test.ts fails on drift.
       "/features",
@@ -148,6 +154,8 @@
       "migrations_dir": "migrations"
     }
   ],
+  // OAuth grants and tokens for the account-wide /mcp.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "ed5334f879f64ea79cb8396a572034bd" }],
   "durable_objects": {
     "bindings": [
       {

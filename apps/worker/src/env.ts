@@ -1,3 +1,4 @@
+import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import type { EmailEnv } from './email';
 import type { SlackEnv } from './integrations/slack-config';
 import type { RoomNamespace } from './room-stub';
@@ -66,6 +67,10 @@ export type Env = {
      * reports its own address on the response, which cannot go stale.
      */
     FETCHER_EGRESS_IP?: string;
+    /** OAuth grants and tokens for the account-wide `/mcp` (oauth.ts). Optional only so tests need no fake. */
+    OAUTH_KV?: KVNamespace;
+    /** Injected by OAuthProvider on every request it hands on; absent only in tests. */
+    OAUTH_PROVIDER?: OAuthHelpers;
     /**
      * Sign-in email, from `EmailEnv` so the bindings the mailer reads are
      * declared once. `EMAIL` is the Cloudflare Email Service send binding and is

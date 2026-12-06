@@ -31,7 +31,7 @@ import { refusedSocket } from './lock/refused-socket';
 import { type PeerInfo, readPeerInfo, sanitizeColor, sanitizeName, sanitizeUid } from './peers';
 import { OutboundQueue } from './room-outbound';
 import { relayRtc } from './room-rtc';
-import type { SaveMode } from './room-stub';
+import type { AgentAs, SaveMode } from './room-stub';
 import { captureAgentJoined, captureAgentLeft, SessionStats } from './room-telemetry';
 import { annotationStore, type StoredAnnotation } from './store';
 import { isExpired } from './time';
@@ -597,8 +597,11 @@ export class AnnotationRoom extends DurableObject<RoomEnv> {
   // The Worker's routes and the remote MCP endpoint are stateless: the session lives here,
   // in the room that owns the ops.
 
-  /** Keep an HTTP-attached agent in the peer list; announce it the first time. Returns the room as it stands. */
-  async join(peer: { id: string; uid: string; name: string; color: string }): Promise<AgentJoin> {
+  /**
+   * Keep an HTTP-attached agent in the peer list; announce it the first time. Returns the room as it stands.
+   * `as.userId` is set when the agent signed in over OAuth (`/mcp`), so an owner's agent can edit a view-only link.
+   */
+  async join(peer: { id: string; uid: string; name: string; color: string }, as: AgentAs = {}): Promise<AgentJoin> {
     await this.getOps();
     await this.revive();
     const known = this.httpAgents.get(peer.id);
@@ -614,7 +617,7 @@ export class AnnotationRoom extends DurableObject<RoomEnv> {
       this.stats.noteAgent();
       this.broadcast({ type: 'peer_join', peer: announced });
     }
-    const snapshot = await this.snapshot();
+    const snapshot = await this.snapshot(as);
     // Past the log's cap the gap cannot be replayed, so the agent re-snapshots, as a watcher would.
     if (!known || entry.seen.cursor < this.logBase) {
       entry.seen = this.position();
@@ -623,7 +626,7 @@ export class AnnotationRoom extends DurableObject<RoomEnv> {
     return { ...snapshot, ops: parseOps(entry.seen.ops), missed: this.since(entry.seen.cursor) };
   }
 
-  async snapshot(): Promise<AgentSnapshot> {
+  async snapshot({ userId }: AgentAs = {}): Promise<AgentSnapshot> {
     await this.getOps();
     await this.refreshAccess();
     return {
@@ -633,15 +636,15 @@ export class AnnotationRoom extends DurableObject<RoomEnv> {
       width: this.width,
       createdAt: this.createdAt,
       expiresAt: this.deadline(),
-      canEdit: this.canEditFor(undefined),
+      canEdit: this.canEditFor(userId),
       cursor: this.cursor(),
     };
   }
 
   /** One client message from an agent. `false` means the link is view-only — never that the write failed silently. */
-  async send(msg: ClientMsg): Promise<boolean> {
+  async send(msg: ClientMsg, { userId }: AgentAs = {}): Promise<boolean> {
     if (msg.type === 'op' || msg.type === 'update_op' || msg.type === 'undo' || msg.type === 'clear') {
-      const outcome = await this.mutate(msg, {});
+      const outcome = await this.mutate(msg, { userId });
       return outcome !== 'refused';
     }
     return true;

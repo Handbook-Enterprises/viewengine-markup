@@ -140,17 +140,21 @@ function lazyUser({ db, headers }: { db: D1Database; headers: Headers }): () => 
  * Existence, expiry and password, in that order, for every route that reaches a
  * room by id. An expired room is refused the moment it expires, not at the next
  * sweep, and the row goes with it (off the response path when `ctx` is given).
+ * `user` is a caller already known without a cookie (the account-wide `/mcp`,
+ * signed in over OAuth); its owner check then replaces the session lookup.
  */
 export async function openRoom({
   env,
   id,
   headers,
   ctx,
+  user,
 }: {
   env: DoorEnv;
   id: string;
   headers: Headers;
   ctx?: WaitUntil;
+  user?: SessionUser;
 }): Promise<OpenRoom> {
   const db = env.DB;
   const stub = () => env.ANNOTATION_ROOM.get(env.ANNOTATION_ROOM.idFromName(id));
@@ -166,7 +170,14 @@ export async function openRoom({
     if (ctx) ctx.waitUntil(sweep);
     return { ok: false, id, reason: 'expired' };
   }
-  const access = await decide({ db, id, lock: door, headers, user: lazyUser({ db, headers }), tryPassword: true });
+  const access = await decide({
+    db,
+    id,
+    lock: door,
+    headers,
+    user: user ? async () => user : lazyUser({ db, headers }),
+    tryPassword: true,
+  });
   if (!access.open) return { ok: false, id, reason: access.reason };
   return { ok: true, id, stub: stub(), gen: access.gen, guarded: access.guarded, exists: true };
 }

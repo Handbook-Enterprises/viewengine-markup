@@ -21,6 +21,7 @@ import { captureServer } from '../posthog';
 import { overRateLimit } from '../rate-limit';
 import { annotationStore, inviteStore, nowInSeconds } from '../store';
 import { type AuthVariables, withUser } from './middleware';
+import { NEXT_COOKIE, safeNext } from './next';
 import { authStore, folderStore, ownedStore } from './store';
 import { mintToken } from './tokens';
 import { type AuthEnv, normalizeEmail, SESSION_COOKIE, SESSION_TTL_SECONDS, type User } from './types';
@@ -178,8 +179,11 @@ auth.post('/verify', csrf(), async (c) => {
 
   setCookie(c, SESSION_COOKIE, session, sessionCookieOptions(new URL(c.req.url).protocol === 'https:'));
   captureServer(c.env, c.executionCtx, 'sign_in_verified', {});
+  // Signed in from an agent's OAuth screen: go back to it rather than the dashboard.
+  const next = safeNext(getCookie(c, NEXT_COOKIE));
+  if (next) deleteCookie(c, NEXT_COOKIE, { path: '/' });
   // 303 so the browser follows with a GET, and a refresh does not re-post a spent token.
-  return c.redirect(APP_PATH, 303);
+  return c.redirect(next ?? APP_PATH, 303);
 });
 
 /**
